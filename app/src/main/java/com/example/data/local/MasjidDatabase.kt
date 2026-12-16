@@ -23,7 +23,7 @@ import java.util.Date
         FavouriteMosqueEntity::class,
         PendingScheduleSyncEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 abstract class MasjidDatabase : RoomDatabase() {
@@ -39,6 +39,13 @@ abstract class MasjidDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cached_mosques ADD COLUMN nameLower TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE cached_mosques ADD COLUMN cityLower TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         fun getInstance(context: Context): MasjidDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -46,7 +53,7 @@ abstract class MasjidDatabase : RoomDatabase() {
                     MasjidDatabase::class.java,
                     "masjid_times_cache.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .build()
                     .also { INSTANCE = it }
             }
@@ -80,7 +87,9 @@ object RoomModelMapper {
             updatedAtMillis = updatedAtMillis,
             lastScheduleUpdatedAtMillis = lastScheduleUpdatedAtMillis,
             cachedAtMillis = cachedAtMillis,
-            googlePlaceId = googlePlaceId
+            googlePlaceId = googlePlaceId,
+            nameLower = nameLower ?: name.trim().lowercase(),
+            cityLower = cityLower ?: city.trim().lowercase()
         )
     }
 
@@ -113,6 +122,8 @@ object RoomModelMapper {
             adminUids = adminList,
             timezone = timezone,
             googlePlaceId = googlePlaceId,
+            nameLower = nameLower.ifBlank { name.trim().lowercase() },
+            cityLower = cityLower.ifBlank { city.trim().lowercase() },
             isGooglePlaceResult = false,
             createdAt = if (createdAtMillis > 0) Timestamp(Date(createdAtMillis)) else null,
             updatedAt = if (updatedAtMillis > 0) Timestamp(Date(updatedAtMillis)) else null,

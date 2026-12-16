@@ -114,6 +114,8 @@ fun ImamDashboardScreen(
     ) -> Unit,
     onResolveReport: (String, String) -> Unit,
     onClearMessages: () -> Unit,
+    onLoadMoreReports: () -> Unit = {},
+    onLoadMoreHistory: () -> Unit = {},
     isAuthenticated: Boolean = session != null
 ) {
     BackHandler { onBack() }
@@ -455,6 +457,16 @@ fun ImamDashboardScreen(
                                         }
                                     }
                                 }
+                                if (uiState.hasMoreHistory) {
+                                    MasjidSecondaryButton(
+                                        text = strings.loadMoreNearby,
+                                        isLoading = uiState.isLoadingMoreHistory,
+                                        onClick = onLoadMoreHistory,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("imam_load_more_history")
+                                    )
+                                }
                             }
                         }
                         1 -> {
@@ -504,6 +516,16 @@ fun ImamDashboardScreen(
                                             }
                                         }
                                     }
+                                }
+                                if (uiState.hasMoreReports) {
+                                    MasjidSecondaryButton(
+                                        text = strings.loadMoreNearby,
+                                        isLoading = uiState.isLoadingMoreReports,
+                                        onClick = onLoadMoreReports,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("imam_load_more_reports")
+                                    )
                                 }
                             }
                         }

@@ -28,7 +28,9 @@ data class CachedMosqueEntity(
     val updatedAtMillis: Long,
     val lastScheduleUpdatedAtMillis: Long,
     val cachedAtMillis: Long,
-    val googlePlaceId: String? = null
+    val googlePlaceId: String? = null,
+    val nameLower: String = "",
+    val cityLower: String = ""
 )
 
 @Entity(tableName = "cached_schedules")

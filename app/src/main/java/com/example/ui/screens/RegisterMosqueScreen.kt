@@ -325,10 +325,12 @@ fun RegisterMosqueScreen(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = if (isImamMode) strings.imamSignInRequiredHint else strings.visitorNoAccountHint,
+                                text = if (session == null) strings.authRequiredError
+                                else if (isImamMode) strings.imamSignInRequiredHint
+                                else strings.visitorNoAccountHint,
                                 style = MaterialTheme.typography.bodySmall
                             )
-                            if (isImamMode && session == null) {
+                            if (session == null) {
                                 MasjidPrimaryButton(
                                     text = strings.signInWithGoogle,
                                     icon = Icons.AutoMirrored.Filled.Login,
@@ -592,7 +594,7 @@ fun RegisterMosqueScreen(
 
                     MasjidPrimaryButton(
                         text = if (uiState.isSubmitting) strings.loading else strings.submitMosqueButton,
-                        enabled = !isImamMode || session != null,
+                        enabled = session != null,
                         isLoading = uiState.isSubmitting,
                         height = 52.dp,
                         onClick = {

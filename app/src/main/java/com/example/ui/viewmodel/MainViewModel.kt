@@ -75,6 +75,9 @@ class MainViewModel(
                 } else {
                     null
                 }
+                if (user != null) {
+                    syncNotificationTokenRemote()
+                }
             }
         }
     }

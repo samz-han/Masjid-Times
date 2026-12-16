@@ -106,7 +106,9 @@ fun MosqueDetailScreen(
     onViewOnMap: (String) -> Unit,
     onSubmitReport: (ReportType, String) -> Unit,
     onClearReportMessage: () -> Unit,
-    onOpenRegisterMosque: () -> Unit = {}
+    onOpenRegisterMosque: () -> Unit = {},
+    isSignedIn: Boolean = true,
+    onRequireSignIn: () -> Unit = {}
 ) {
     BackHandler { onBack() }
     val strings = LocalAppStrings.current
@@ -677,7 +679,9 @@ fun MosqueDetailScreen(
                                         MasjidSecondaryButton(
                                             text = strings.reportIncorrectInfo,
                                             icon = Icons.Filled.Flag,
-                                            onClick = { showReportDialog = true },
+                                            onClick = {
+                                                if (isSignedIn) showReportDialog = true else onRequireSignIn()
+                                            },
                                             modifier = m.testTag("detail_report_button")
                                         )
                                     }
@@ -686,7 +690,9 @@ fun MosqueDetailScreen(
                                 MasjidSecondaryButton(
                                     text = strings.reportIncorrectInfo,
                                     icon = Icons.Filled.Flag,
-                                    onClick = { showReportDialog = true },
+                                    onClick = {
+                                        if (isSignedIn) showReportDialog = true else onRequireSignIn()
+                                    },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("detail_report_button")

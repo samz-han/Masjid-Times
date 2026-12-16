@@ -80,6 +80,11 @@ fun SuperAdminDashboardScreen(
     onToggleSuperAdmin: (UserProfile, Boolean) -> Unit,
     onResolveReport: (MosqueReport, String, String) -> Unit,
     onClearMessages: () -> Unit,
+    onLoadMoreMosques: () -> Unit = {},
+    onLoadMoreSuggestions: () -> Unit = {},
+    onLoadMoreReports: () -> Unit = {},
+    onLoadMoreUsersAndAssignments: () -> Unit = {},
+    onLoadMoreAuditLogs: () -> Unit = {},
     hasSuperAdminAccess: Boolean = session?.isSuperAdmin == true
 ) {
     BackHandler { onBack() }
@@ -249,6 +254,21 @@ fun SuperAdminDashboardScreen(
                                     onReject = { onReviewSuggestion(suggestion, false, "Duplicate or invalid") }
                                 )
                             }
+                            if (data.hasMoreSuggestions || data.hasMoreMosques) {
+                                item(key = "load_more_pending") {
+                                    MasjidSecondaryButton(
+                                        text = strings.loadMoreNearby,
+                                        isLoading = uiState.isLoadingMore,
+                                        onClick = {
+                                            if (data.hasMoreSuggestions) onLoadMoreSuggestions()
+                                            if (data.hasMoreMosques) onLoadMoreMosques()
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("admin_load_more_pending")
+                                    )
+                                }
+                            }
                         }
                         1 -> {
                             items(filteredMosques, key = { "am_${it.id}" }) { mosque ->
@@ -260,6 +280,18 @@ fun SuperAdminDashboardScreen(
                                     onReactivate = { onUpdateMosqueStatus(mosque, VerificationStatus.VERIFIED, null) },
                                     onDelete = { deleteCandidate = mosque }
                                 )
+                            }
+                            if (data.hasMoreMosques) {
+                                item(key = "load_more_mosques") {
+                                    MasjidSecondaryButton(
+                                        text = strings.loadMoreNearby,
+                                        isLoading = uiState.isLoadingMore,
+                                        onClick = onLoadMoreMosques,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("admin_load_more_mosques")
+                                    )
+                                }
                             }
                         }
                         2 -> {
@@ -276,6 +308,18 @@ fun SuperAdminDashboardScreen(
                                     onRemove = { onRemoveAdmin(asg) }
                                 )
                             }
+                            if (data.hasMoreUsers || data.hasMoreAssignments) {
+                                item(key = "load_more_users") {
+                                    MasjidSecondaryButton(
+                                        text = strings.loadMoreNearby,
+                                        isLoading = uiState.isLoadingMore,
+                                        onClick = onLoadMoreUsersAndAssignments,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("admin_load_more_users")
+                                    )
+                                }
+                            }
                         }
                         3 -> {
                             items(data.reports, key = { "rep_${it.id}" }) { report ->
@@ -285,10 +329,34 @@ fun SuperAdminDashboardScreen(
                                     onReject = { onResolveReport(report, "REJECTED", "Not verified") }
                                 )
                             }
+                            if (data.hasMoreReports) {
+                                item(key = "load_more_reports") {
+                                    MasjidSecondaryButton(
+                                        text = strings.loadMoreNearby,
+                                        isLoading = uiState.isLoadingMore,
+                                        onClick = onLoadMoreReports,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("admin_load_more_reports")
+                                    )
+                                }
+                            }
                         }
                         4 -> {
                             items(data.auditLogs, key = { "log_${it.id}" }) { log ->
                                 AdminAuditLogCard(log = log)
+                            }
+                            if (data.hasMoreAuditLogs) {
+                                item(key = "load_more_logs") {
+                                    MasjidSecondaryButton(
+                                        text = strings.loadMoreNearby,
+                                        isLoading = uiState.isLoadingMore,
+                                        onClick = onLoadMoreAuditLogs,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("admin_load_more_logs")
+                                    )
+                                }
                             }
                         }
                     }

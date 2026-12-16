@@ -128,6 +128,8 @@ data class Mosque(
     val adminUids: List<String> = emptyList(),
     val timezone: String = "UTC",
     val googlePlaceId: String? = null,
+    val nameLower: String? = null,
+    val cityLower: String? = null,
     @get:Exclude @set:Exclude var isGooglePlaceResult: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,

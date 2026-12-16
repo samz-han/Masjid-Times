@@ -32,15 +32,15 @@ data class MosqueDiscoveryResult(
     val isFromCache: Boolean,
     val lastSyncedMillis: Long,
     val precisionUsed: Int,
-    val canExpandFurther: Boolean
+    val canExpandFurther: Boolean,
+    val nextCursor: DocumentSnapshot? = null,
+    val hasMore: Boolean = false
 )
 
 class MosqueRepository(
     private val db: FirebaseFirestore,
     private val dao: MasjidDao
 ) {
-    // Ephemeral in-memory lookup so MosqueDetailScreen works seamlessly for Google Places mosques
-    // without ever persisting Places results to Room or Firestore.
     private val transientMosquesById = ConcurrentHashMap<String, Mosque>()
 
     fun registerTransientMosques(mosques: List<Mosque>) {
@@ -61,14 +61,14 @@ class MosqueRepository(
 
     /**
      * Concurrent geohash discovery: defaults to precision 5 (~5 km neighborhood + neighbors)
-     * without cascading automatically to worldwide scans on empty areas. Caches only Firebase
-     * mosques in Room (never Google Places results).
+     * querying VERIFIED mosques only and skipping prayerSchedule reads for mosques whose
+     * lastScheduleUpdatedAt has not changed since they were cached in Room.
      */
     suspend fun discoverMosquesProgressive(
         latitude: Double,
         longitude: Double,
         minPrecision: Int = 5,
-        pageSize: Long = 25L,
+        pageSize: Long = 20L,
         radiusKm: Double = 5.0,
         allowAutoExpand: Boolean = false
     ): MosqueDiscoveryResult {
@@ -80,18 +80,22 @@ class MosqueRepository(
         }
         val collected = linkedMapOf<String, Mosque>()
         var precisionUsed = targetPrecision
+        var globalCursor: DocumentSnapshot? = null
+        var globalHasMore = false
 
         try {
             if (targetPrecision == 0) {
                 precisionUsed = 0
                 val globalSnap = db.collection("mosques")
-                    .whereIn("verificationStatus", listOf("VERIFIED", "PENDING"))
+                    .whereEqualTo("verificationStatus", "VERIFIED")
                     .orderBy("lastScheduleUpdatedAt", Query.Direction.DESCENDING)
                     .limit(pageSize)
                     .get()
                     .await()
                 val list = globalSnap.toObjects(Mosque::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 list.forEach { collected[it.id] = it }
+                globalCursor = globalSnap.documents.lastOrNull()
+                globalHasMore = globalSnap.size().toLong() >= pageSize
             } else {
                 for (precision in precisionsToTry) {
                     precisionUsed = precision
@@ -104,13 +108,15 @@ class MosqueRepository(
                 if (allowAutoExpand && collected.isEmpty()) {
                     precisionUsed = 0
                     val globalSnap = db.collection("mosques")
-                        .whereIn("verificationStatus", listOf("VERIFIED", "PENDING"))
+                        .whereEqualTo("verificationStatus", "VERIFIED")
                         .orderBy("lastScheduleUpdatedAt", Query.Direction.DESCENDING)
                         .limit(pageSize)
                         .get()
                         .await()
                     val list = globalSnap.toObjects(Mosque::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                     list.forEach { collected[it.id] = it }
+                    globalCursor = globalSnap.documents.lastOrNull()
+                    globalHasMore = globalSnap.size().toLong() >= pageSize
                 }
             }
 
@@ -124,20 +130,26 @@ class MosqueRepository(
                     GeohashUtil.distanceKm(latitude, longitude, it.latitude, it.longitude)
                 }
 
+            val cachedBeforeUpsert = loadCachedScheduleTimestamps(mosques.map { it.id })
             val now = System.currentTimeMillis()
             if (mosques.isNotEmpty()) {
                 dao.upsertMosques(mosques.map { it.toEntity(now) })
                 registerTransientMosques(mosques)
             }
 
-            val schedulesMap = fetchAndCacheSchedulesForMosques(mosques.map { it.id })
+            val schedulesMap = fetchAndCacheSchedulesForMosques(
+                mosques = mosques,
+                previousScheduleTimestampsById = cachedBeforeUpsert
+            )
             return MosqueDiscoveryResult(
                 mosques = mosques,
                 schedulesByMosqueId = schedulesMap,
                 isFromCache = false,
                 lastSyncedMillis = now,
                 precisionUsed = precisionUsed,
-                canExpandFurther = precisionUsed > 0
+                canExpandFurther = precisionUsed > 0,
+                nextCursor = globalCursor,
+                hasMore = globalHasMore
             )
         } catch (e: CancellationException) {
             throw e
@@ -151,7 +163,7 @@ class MosqueRepository(
         prefixes: List<String>,
         pageSize: Long
     ): List<Mosque> = coroutineScope {
-        val perPrefixLimit = (pageSize / 2).coerceAtLeast(12L)
+        val perPrefixLimit = (pageSize / 2).coerceAtLeast(10L)
         var firstError: Exception? = null
         var anySuccess = false
 
@@ -160,7 +172,7 @@ class MosqueRepository(
                 try {
                     val end = prefix + "\uf8ff"
                     val snap = db.collection("mosques")
-                        .whereIn("verificationStatus", listOf("VERIFIED", "PENDING"))
+                        .whereEqualTo("verificationStatus", "VERIFIED")
                         .orderBy("geohash")
                         .startAt(prefix)
                         .endAt(end)
@@ -190,48 +202,135 @@ class MosqueRepository(
         merged.values.toList()
     }
 
+    /**
+     * Server-side prefix search on normalized `nameLower` and `cityLower` with cursor
+     * pagination and bounded fallback for legacy records that predate lowercase fields.
+     */
     suspend fun searchMosques(
         queryText: String,
         userLat: Double,
         userLng: Double,
-        limitCount: Long = 40L
+        limitCount: Long = 20L,
+        cursor: DocumentSnapshot? = null
     ): MosqueDiscoveryResult {
         val trimmed = queryText.trim().lowercase()
         return try {
-            val snap = db.collection("mosques")
-                .whereIn("verificationStatus", listOf("VERIFIED", "PENDING"))
-                .orderBy("lastScheduleUpdatedAt", Query.Direction.DESCENDING)
-                .limit(limitCount)
-                .get()
-                .await()
-            val all = snap.toObjects(Mosque::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                .map { it.copy(isGooglePlaceResult = false) }
-            val now = System.currentTimeMillis()
-            if (all.isNotEmpty()) {
-                dao.upsertMosques(all.map { it.toEntity(now) })
-                registerTransientMosques(all)
-            }
-            val filtered = if (trimmed.isBlank()) {
-                all
-            } else {
-                all.filter { m ->
-                    m.name.lowercase().contains(trimmed) ||
-                        m.city.lowercase().contains(trimmed) ||
-                        m.locality.lowercase().contains(trimmed) ||
-                        m.province.lowercase().contains(trimmed) ||
-                        m.country.lowercase().contains(trimmed) ||
-                        m.address.lowercase().contains(trimmed)
-                }
-            }.sortedBy { GeohashUtil.distanceKm(userLat, userLng, it.latitude, it.longitude) }
+            val collected = linkedMapOf<String, Mosque>()
+            var nextCursor: DocumentSnapshot? = null
+            var hasMore = false
 
-            val schedulesMap = fetchAndCacheSchedulesForMosques(filtered.map { it.id })
+            if (trimmed.isBlank()) {
+                var q = db.collection("mosques")
+                    .whereEqualTo("verificationStatus", "VERIFIED")
+                    .orderBy("lastScheduleUpdatedAt", Query.Direction.DESCENDING)
+                    .limit(limitCount)
+                if (cursor != null) {
+                    q = q.startAfter(cursor)
+                }
+                val snap = q.get().await()
+                snap.toObjects(Mosque::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .forEach { collected[it.id] = it }
+                nextCursor = snap.documents.lastOrNull()
+                hasMore = snap.size().toLong() >= limitCount
+            } else if (cursor == null) {
+                val endPrefix = trimmed + "\uf8ff"
+                val (byName, byCity) = coroutineScope {
+                    val nameDeferred = async {
+                        runCatching {
+                            db.collection("mosques")
+                                .whereEqualTo("verificationStatus", "VERIFIED")
+                                .orderBy("nameLower")
+                                .startAt(trimmed)
+                                .endAt(endPrefix)
+                                .limit(limitCount)
+                                .get()
+                                .await()
+                        }.getOrNull()
+                    }
+                    val cityDeferred = async {
+                        runCatching {
+                            db.collection("mosques")
+                                .whereEqualTo("verificationStatus", "VERIFIED")
+                                .orderBy("cityLower")
+                                .startAt(trimmed)
+                                .endAt(endPrefix)
+                                .limit(limitCount)
+                                .get()
+                                .await()
+                        }.getOrNull()
+                    }
+                    nameDeferred.await() to cityDeferred.await()
+                }
+                byName?.toObjects(Mosque::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?.forEach { collected[it.id] = it }
+                byCity?.toObjects(Mosque::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    ?.forEach { collected[it.id] = it }
+
+                // Include matching locally cached mosques so zero extra reads are wasted on cached areas
+                dao.getAllCachedMosquesOnce()
+                    .map { it.toDomain() }
+                    .filter { it.verificationStatus == "VERIFIED" && matchesQuery(it, trimmed) }
+                    .forEach { collected.putIfAbsent(it.id, it) }
+
+                // Bounded fallback page for legacy records missing nameLower/cityLower
+                if (collected.isEmpty()) {
+                    val fallbackSnap = db.collection("mosques")
+                        .whereEqualTo("verificationStatus", "VERIFIED")
+                        .orderBy("lastScheduleUpdatedAt", Query.Direction.DESCENDING)
+                        .limit(limitCount)
+                        .get()
+                        .await()
+                    fallbackSnap.toObjects(Mosque::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .filter { matchesQuery(it, trimmed) }
+                        .forEach { collected[it.id] = it }
+                    nextCursor = fallbackSnap.documents.lastOrNull()
+                    hasMore = fallbackSnap.size().toLong() >= limitCount
+                } else {
+                    nextCursor = byName?.documents?.lastOrNull() ?: byCity?.documents?.lastOrNull()
+                    hasMore = (byName?.size()?.toLong() ?: 0L) >= limitCount ||
+                        (byCity?.size()?.toLong() ?: 0L) >= limitCount
+                }
+            } else {
+                // Cursor load-more on VERIFIED mosques
+                val nextSnap = db.collection("mosques")
+                    .whereEqualTo("verificationStatus", "VERIFIED")
+                    .orderBy("nameLower")
+                    .startAt(trimmed)
+                    .endAt(trimmed + "\uf8ff")
+                    .startAfter(cursor)
+                    .limit(limitCount)
+                    .get()
+                    .await()
+                nextSnap.toObjects(Mosque::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    .forEach { collected[it.id] = it }
+                nextCursor = nextSnap.documents.lastOrNull()
+                hasMore = nextSnap.size().toLong() >= limitCount
+            }
+
+            val filtered = collected.values
+                .map { it.copy(isGooglePlaceResult = false) }
+                .sortedBy { GeohashUtil.distanceKm(userLat, userLng, it.latitude, it.longitude) }
+
+            val cachedBeforeUpsert = loadCachedScheduleTimestamps(filtered.map { it.id })
+            val now = System.currentTimeMillis()
+            if (filtered.isNotEmpty()) {
+                dao.upsertMosques(filtered.map { it.toEntity(now) })
+                registerTransientMosques(filtered)
+            }
+
+            val schedulesMap = fetchAndCacheSchedulesForMosques(
+                mosques = filtered,
+                previousScheduleTimestampsById = cachedBeforeUpsert
+            )
             MosqueDiscoveryResult(
                 mosques = filtered,
                 schedulesByMosqueId = schedulesMap,
                 isFromCache = false,
                 lastSyncedMillis = now,
                 precisionUsed = 0,
-                canExpandFurther = false
+                canExpandFurther = false,
+                nextCursor = nextCursor,
+                hasMore = hasMore
             )
         } catch (e: CancellationException) {
             throw e
@@ -239,16 +338,18 @@ class MosqueRepository(
             handleFirestoreError(e, OperationType.LIST, "mosques")
             val cached = loadFromRoomCache(userLat, userLng)
             if (trimmed.isBlank()) cached else cached.copy(
-                mosques = cached.mosques.filter { m ->
-                    m.name.lowercase().contains(trimmed) ||
-                        m.city.lowercase().contains(trimmed) ||
-                        m.locality.lowercase().contains(trimmed) ||
-                        m.country.lowercase().contains(trimmed) ||
-                        m.address.lowercase().contains(trimmed)
-                }
+                mosques = cached.mosques.filter { matchesQuery(it, trimmed) }
             )
         }
     }
+
+    private fun matchesQuery(m: Mosque, trimmedLower: String): Boolean =
+        m.name.lowercase().contains(trimmedLower) ||
+            m.city.lowercase().contains(trimmedLower) ||
+            m.locality.lowercase().contains(trimmedLower) ||
+            m.province.lowercase().contains(trimmedLower) ||
+            m.country.lowercase().contains(trimmedLower) ||
+            m.address.lowercase().contains(trimmedLower)
 
     suspend fun loadCachedMosqueDetails(mosqueId: String): Pair<Mosque?, List<PrayerSchedule>> {
         val transient = transientMosquesById[mosqueId]
@@ -280,6 +381,8 @@ class MosqueRepository(
                     db.collection("prayerSchedules")
                         .whereEqualTo("mosqueId", mosqueId)
                         .whereEqualTo("publicVisible", true)
+                        .orderBy("updatedAt", Query.Direction.DESCENDING)
+                        .limit(10L)
                         .get()
                         .await()
                         .toObjects(PrayerSchedule::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -383,6 +486,8 @@ class MosqueRepository(
         additionalInfo: String?,
         timezone: String
     ): Result<String> {
+        val uid = Firebase.auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Please sign in with Google before submitting a mosque suggestion."))
         val suggestionId = "sug_${UUID.randomUUID().toString().replace("-", "").take(20)}"
         val path = "mosqueSuggestions/$suggestionId"
         return try {
@@ -403,7 +508,7 @@ class MosqueRepository(
                 "additionalInfo" to additionalInfo?.trim()?.take(1000)?.takeIf { it.isNotBlank() },
                 "timezone" to timezone.trim().take(64).ifBlank { "UTC" },
                 "status" to "PENDING",
-                "submittedByUid" to Firebase.auth.currentUser?.uid,
+                "submittedByUid" to uid,
                 "createdAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null } as Map<String, Any>
 
@@ -425,6 +530,8 @@ class MosqueRepository(
         if (mosque.isGooglePlaceResult) {
             return Result.failure(IllegalStateException("Google Maps listings cannot be reported inside Masjid Times."))
         }
+        val uid = Firebase.auth.currentUser?.uid
+            ?: return Result.failure(IllegalStateException("Please sign in with Google before submitting a report."))
         val reportId = "rep_${UUID.randomUUID().toString().replace("-", "").take(20)}"
         val path = "mosqueReports/$reportId"
         return try {
@@ -435,7 +542,7 @@ class MosqueRepository(
                 "mosqueOwnerUid" to mosque.ownerUid,
                 "reportType" to reportType.name,
                 "description" to description.trim().take(1000),
-                "reporterUid" to Firebase.auth.currentUser?.uid,
+                "reporterUid" to uid,
                 "status" to "OPEN",
                 "createdAt" to FieldValue.serverTimestamp()
             ).filterValues { it != null } as Map<String, Any>
@@ -460,19 +567,20 @@ class MosqueRepository(
         longitude: Double
     ) {
         if (fcmToken.length < 10) return
-        val tokenId = "tok_${fcmToken.hashCode().toUInt()}"
+        val uid = Firebase.auth.currentUser?.uid ?: return
+        val tokenId = "tok_${uid.take(24)}_${fcmToken.hashCode().toUInt()}"
         val path = "notificationTokens/$tokenId"
         try {
-            val payload = mutableMapOf<String, Any?>(
+            val payload = mapOf<String, Any>(
                 "fcmToken" to fcmToken.take(512),
-                "userId" to Firebase.auth.currentUser?.uid,
+                "userId" to uid,
                 "subscribedMosqueIds" to subscribedMosqueIds.filterNot { it.startsWith("gplace_") }.take(50),
                 "nearbyAlertsEnabled" to nearbyAlertsEnabled,
                 "scheduleChangeAlerts" to scheduleChangeAlerts,
                 "jummahAlerts" to jummahAlerts,
                 "geohashPrefix" to GeohashUtil.encode(latitude, longitude, 4),
                 "updatedAt" to FieldValue.serverTimestamp()
-            ).filterValues { it != null } as Map<String, Any>
+            )
             db.collection("notificationTokens").document(tokenId).set(payload).await()
         } catch (e: CancellationException) {
             throw e
@@ -481,19 +589,64 @@ class MosqueRepository(
         }
     }
 
-    private suspend fun fetchAndCacheSchedulesForMosques(mosqueIds: List<String>): Map<String, List<PrayerSchedule>> {
+    private suspend fun loadCachedScheduleTimestamps(mosqueIds: List<String>): Map<String, Long> {
+        val ids = mosqueIds.distinct().filterNot { it.startsWith("gplace_") }
+        if (ids.isEmpty()) return emptyMap()
+        val result = mutableMapOf<String, Long>()
+        ids.chunked(200).forEach { chunk ->
+            dao.getCachedMosquesByIdsOnce(chunk).forEach { entity ->
+                result[entity.id] = entity.lastScheduleUpdatedAtMillis
+            }
+        }
+        return result
+    }
+
+    /**
+     * Skips Firestore schedule reads for any mosque whose Room-cached schedules exist and whose
+     * `lastScheduleUpdatedAt` has not advanced since the previous sync.
+     */
+    private suspend fun fetchAndCacheSchedulesForMosques(
+        mosques: List<Mosque>,
+        previousScheduleTimestampsById: Map<String, Long>
+    ): Map<String, List<PrayerSchedule>> {
         val result = mutableMapOf<String, MutableList<PrayerSchedule>>()
-        val distinctIds = mosqueIds.distinct().filterNot { it.startsWith("gplace_") }
-        if (distinctIds.isEmpty()) return result
+        val eligibleMosques = mosques.distinctBy { it.id }.filterNot { it.isGooglePlaceResult || it.id.startsWith("gplace_") }
+        if (eligibleMosques.isEmpty()) return result
+
+        val cachedByMosqueId = mutableMapOf<String, List<PrayerSchedule>>()
+        eligibleMosques.map { it.id }.chunked(200).forEach { idChunk ->
+            dao.getSchedulesForMosquesOnce(idChunk).forEach { entity ->
+                val list = cachedByMosqueId.getOrPut(entity.mosqueId) { mutableListOf() } as MutableList
+                list.add(entity.toDomain())
+            }
+        }
+
+        val idsToFetch = mutableListOf<String>()
+        for (mosque in eligibleMosques) {
+            val prevUpdatedAt = previousScheduleTimestampsById[mosque.id] ?: 0L
+            val cachedSchedules = cachedByMosqueId[mosque.id].orEmpty()
+            val isFreshInRoom = prevUpdatedAt > 0L &&
+                mosque.lastScheduleUpdatedAtMillis > 0L &&
+                mosque.lastScheduleUpdatedAtMillis <= prevUpdatedAt &&
+                cachedSchedules.isNotEmpty()
+            if (isFreshInRoom) {
+                result.getOrPut(mosque.id) { mutableListOf() }.addAll(cachedSchedules)
+            } else {
+                idsToFetch.add(mosque.id)
+            }
+        }
+
+        if (idsToFetch.isEmpty()) return result
         val now = System.currentTimeMillis()
 
         val chunkedSchedules = coroutineScope {
-            distinctIds.chunked(10).map { chunk ->
+            idsToFetch.chunked(10).map { chunk ->
                 async {
                     try {
                         val snap = db.collection("prayerSchedules")
                             .whereIn("mosqueId", chunk)
                             .whereEqualTo("publicVisible", true)
+                            .limit(30L)
                             .get()
                             .await()
                         snap.toObjects(PrayerSchedule::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
@@ -514,13 +667,11 @@ class MosqueRepository(
             }
         }
 
-        val missingIds = distinctIds.filter { !result.containsKey(it) }
-        if (missingIds.isNotEmpty()) {
-            missingIds.chunked(200).forEach { idBatch ->
-                val cachedList = dao.getSchedulesForMosquesOnce(idBatch).map { it.toDomain() }
-                cachedList.forEach { s ->
-                    result.getOrPut(s.mosqueId) { mutableListOf() }.add(s)
-                }
+        val stillMissing = idsToFetch.filter { !result.containsKey(it) }
+        stillMissing.forEach { id ->
+            val fallback = cachedByMosqueId[id].orEmpty()
+            if (fallback.isNotEmpty()) {
+                result.getOrPut(id) { mutableListOf() }.addAll(fallback)
             }
         }
         return result
@@ -530,7 +681,7 @@ class MosqueRepository(
         val cachedEntities = dao.getAllCachedMosquesOnce()
         val cachedMosques = cachedEntities
             .map { it.toDomain() }
-            .filter { it.verificationStatus == "VERIFIED" || it.verificationStatus == "PENDING" }
+            .filter { it.verificationStatus == "VERIFIED" }
             .sortedBy { GeohashUtil.distanceKm(latitude, longitude, it.latitude, it.longitude) }
         registerTransientMosques(cachedMosques)
         val allSchedules = dao.getAllCachedSchedulesOnce().map { it.toDomain() }

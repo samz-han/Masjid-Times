@@ -54,6 +54,9 @@
         "ownerUid": { "type": "string" },
         "adminUids": { "type": "array" },
         "timezone": { "type": "string" },
+        "googlePlaceId": { "type": "string" },
+        "nameLower": { "type": "string" },
+        "cityLower": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "lastScheduleUpdatedAt": { "type": "string", "format": "date-time" }

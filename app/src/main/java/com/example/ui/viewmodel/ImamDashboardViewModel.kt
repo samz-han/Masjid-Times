@@ -15,6 +15,11 @@ import com.example.domain.model.PrayerTimePair
 import com.example.domain.model.ScheduleHistoryEntry
 import com.example.domain.model.ScheduleType
 import com.example.notifications.JamaatReminderScheduler
+import com.google.firebase.Firebase
+import com.google.firebase.auth.auth
+import com.google.firebase.firestore.DocumentSnapshot
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,6 +37,10 @@ data class ImamDashboardUiState(
     val reports: List<MosqueReport> = emptyList(),
     val pendingSyncs: List<PendingScheduleSyncEntity> = emptyList(),
     val isSaving: Boolean = false,
+    val isLoadingMoreReports: Boolean = false,
+    val hasMoreReports: Boolean = false,
+    val isLoadingMoreHistory: Boolean = false,
+    val hasMoreHistory: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null
 )
@@ -45,6 +54,9 @@ class ImamDashboardViewModel(
     private val _uiState = MutableStateFlow(ImamDashboardUiState())
     val uiState: StateFlow<ImamDashboardUiState> = _uiState.asStateFlow()
 
+    private var reportsCursor: DocumentSnapshot? = null
+    private var historyCursor: DocumentSnapshot? = null
+
     init {
         loadDashboard()
         viewModelScope.launch {
@@ -57,7 +69,11 @@ class ImamDashboardViewModel(
     fun loadDashboard() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val mosquesResult = imamRepository.loadMyMosques()
+            val (mosquesResult, reportsResult) = coroutineScope {
+                val mosquesDef = async { imamRepository.loadMyMosques() }
+                val reportsDef = async { imamRepository.loadMyMosqueReportsPaged(pageSize = 20L) }
+                mosquesDef.await() to reportsDef.await()
+            }
             val mosques = mosquesResult.getOrElse { err ->
                 _uiState.update {
                     it.copy(isLoading = false, errorMessage = err.localizedMessage)
@@ -68,18 +84,20 @@ class ImamDashboardViewModel(
                 mosques.firstOrNull { it.id == prev.id }
             } ?: mosques.firstOrNull()
 
-            val reports = imamRepository.loadMyMosqueReports().getOrDefault(emptyList())
+            val reportsPage = reportsResult.getOrNull()
+            reportsCursor = reportsPage?.nextCursor
 
             _uiState.update {
                 it.copy(
                     isLoading = false,
                     myMosques = mosques,
                     selectedMosque = currentSelected,
-                    reports = reports
+                    reports = reportsPage?.items.orEmpty(),
+                    hasMoreReports = reportsPage?.hasMore == true
                 )
             }
             if (currentSelected != null) {
-                loadMosqueSubData(currentSelected.id)
+                loadMosqueSubData(currentSelected)
             }
         }
     }
@@ -87,14 +105,89 @@ class ImamDashboardViewModel(
     fun selectMosque(mosque: Mosque) {
         _uiState.update { it.copy(selectedMosque = mosque) }
         viewModelScope.launch {
-            loadMosqueSubData(mosque.id)
+            loadMosqueSubData(mosque)
         }
     }
 
-    private suspend fun loadMosqueSubData(mosqueId: String) {
-        val schedules = imamRepository.loadSchedulesForMosque(mosqueId).getOrDefault(emptyList())
-        val history = imamRepository.loadScheduleHistory(mosqueId).getOrDefault(emptyList())
-        _uiState.update { it.copy(schedules = schedules, history = history) }
+    private suspend fun loadMosqueSubData(mosque: Mosque) {
+        val currentUid = Firebase.auth.currentUser?.uid
+        val isOwner = currentUid != null && mosque.ownerUid == currentUid
+        val (schedulesRes, historyPageRes) = coroutineScope {
+            val sDef = async { imamRepository.loadSchedulesForMosque(mosque.id, isOwner = isOwner) }
+            val hDef = async { imamRepository.loadScheduleHistoryPaged(mosque.id, isOwner = isOwner, pageSize = 20L) }
+            sDef.await() to hDef.await()
+        }
+        val schedules = schedulesRes.getOrDefault(emptyList())
+        val historyPage = historyPageRes.getOrNull()
+        historyCursor = historyPage?.nextCursor
+        _uiState.update {
+            it.copy(
+                schedules = schedules,
+                history = historyPage?.items.orEmpty(),
+                hasMoreHistory = historyPage?.hasMore == true
+            )
+        }
+    }
+
+    fun loadMoreReports() {
+        val cursor = reportsCursor ?: return
+        if (_uiState.value.isLoadingMoreReports) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMoreReports = true) }
+            val res = imamRepository.loadMyMosqueReportsPaged(pageSize = 20L, cursor = cursor)
+            res.fold(
+                onSuccess = { page ->
+                    reportsCursor = page.nextCursor
+                    _uiState.update { state ->
+                        val merged = (state.reports + page.items).distinctBy { it.id }
+                        state.copy(
+                            isLoadingMoreReports = false,
+                            reports = merged,
+                            hasMoreReports = page.hasMore
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(isLoadingMoreReports = false, errorMessage = err.localizedMessage)
+                    }
+                }
+            )
+        }
+    }
+
+    fun loadMoreHistory() {
+        val mosque = _uiState.value.selectedMosque ?: return
+        val cursor = historyCursor ?: return
+        if (_uiState.value.isLoadingMoreHistory) return
+        val isOwner = Firebase.auth.currentUser?.uid == mosque.ownerUid
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingMoreHistory = true) }
+            val res = imamRepository.loadScheduleHistoryPaged(
+                mosqueId = mosque.id,
+                isOwner = isOwner,
+                pageSize = 20L,
+                cursor = cursor
+            )
+            res.fold(
+                onSuccess = { page ->
+                    historyCursor = page.nextCursor
+                    _uiState.update { state ->
+                        val merged = (state.history + page.items).distinctBy { it.id }
+                        state.copy(
+                            isLoadingMoreHistory = false,
+                            history = merged,
+                            hasMoreHistory = page.hasMore
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(isLoadingMoreHistory = false, errorMessage = err.localizedMessage)
+                    }
+                }
+            )
+        }
     }
 
     fun publishSchedule(
@@ -131,7 +224,7 @@ class ImamDashboardViewModel(
             )
             result.fold(
                 onSuccess = {
-                    loadMosqueSubData(mosque.id)
+                    loadMosqueSubData(mosque)
                     JamaatReminderScheduler.rescheduleAll(appContext)
                     _uiState.update { it.copy(isSaving = false, statusMessage = "PUBLISHED") }
                 },
@@ -204,7 +297,7 @@ class ImamDashboardViewModel(
                     )
                 } catch (_: Exception) { }
             }
-            loadMosqueSubData(mosque.id)
+            loadMosqueSubData(mosque)
             _uiState.update { it.copy(isSaving = false, statusMessage = "SYNCED") }
         }
     }
@@ -245,8 +338,31 @@ class ImamDashboardViewModel(
             )
             res.fold(
                 onSuccess = {
-                    loadDashboard()
-                    _uiState.update { it.copy(isSaving = false, statusMessage = "INFO_UPDATED") }
+                    val updated = mosque.copy(
+                        name = name,
+                        nameLower = name.trim().lowercase(),
+                        country = country,
+                        countryCode = countryCode,
+                        province = province,
+                        city = city,
+                        cityLower = city.trim().lowercase(),
+                        locality = locality,
+                        address = address,
+                        latitude = latitude,
+                        longitude = longitude,
+                        imamName = imamName,
+                        publicContactNumber = publicContactNumber,
+                        additionalInfo = additionalInfo,
+                        timezone = timezone
+                    )
+                    _uiState.update { state ->
+                        state.copy(
+                            isSaving = false,
+                            statusMessage = "INFO_UPDATED",
+                            selectedMosque = updated,
+                            myMosques = state.myMosques.map { if (it.id == updated.id) updated else it }
+                        )
+                    }
                 },
                 onFailure = { err ->
                     _uiState.update { it.copy(isSaving = false, errorMessage = err.localizedMessage) }
@@ -257,8 +373,16 @@ class ImamDashboardViewModel(
 
     fun resolveReport(reportId: String, resolution: String) {
         viewModelScope.launch {
-            imamRepository.resolveReportAsImam(reportId, resolution)
-            loadDashboard()
+            val res = imamRepository.resolveReportAsImam(reportId, resolution)
+            res.onSuccess {
+                _uiState.update { state ->
+                    state.copy(
+                        reports = state.reports.map {
+                            if (it.id == reportId) it.copy(status = "RESOLVED", resolution = resolution) else it
+                        }
+                    )
+                }
+            }
         }
     }
 

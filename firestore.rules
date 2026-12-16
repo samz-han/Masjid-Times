@@ -36,12 +36,6 @@ service cloud.firestore {
              (isSignedIn() && exists(/databases/$(database)/documents/superAdmins/$(request.auth.uid)));
     }
 
-    function isMosqueOwner(mosqueId) {
-      return isSignedIn() &&
-             exists(/databases/$(database)/documents/mosques/$(mosqueId)) &&
-             get(/databases/$(database)/documents/mosques/$(mosqueId)).data.ownerUid == request.auth.uid;
-    }
-
     function isMosqueOwnerOrAdmin(mosqueId) {
       return isSignedIn() &&
              exists(/databases/$(database)/documents/mosques/$(mosqueId)) &&
@@ -73,10 +67,12 @@ service cloud.firestore {
 
     function isValidMosque(data) {
       return data.name is string && data.name.size() >= 2 && data.name.size() <= 140 &&
+             (!('nameLower' in data) || (data.nameLower is string && data.nameLower.size() <= 140)) &&
              data.country is string && data.country.size() >= 2 && data.country.size() <= 80 &&
              data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 4 &&
              data.province is string && data.province.size() <= 80 &&
              data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+             (!('cityLower' in data) || (data.cityLower is string && data.cityLower.size() <= 80)) &&
              data.locality is string && data.locality.size() <= 100 &&
              data.address is string && data.address.size() >= 3 && data.address.size() <= 300 &&
              data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0 &&
@@ -115,7 +111,7 @@ service cloud.firestore {
              (!('additionalInfo' in data) || (data.additionalInfo is string && data.additionalInfo.size() <= 1000)) &&
              (!('timezone' in data) || (data.timezone is string && data.timezone.size() <= 64)) &&
              data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
-             (!('submittedByUid' in data) || (data.submittedByUid is string && data.submittedByUid.size() <= 128)) &&
+             data.submittedByUid is string && data.submittedByUid.size() >= 1 && data.submittedByUid.size() <= 128 &&
              (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128)) &&
              (!('reviewNotes' in data) || (data.reviewNotes is string && data.reviewNotes.size() <= 300)) &&
              data.createdAt is timestamp && data.createdAt <= request.time;
@@ -173,7 +169,7 @@ service cloud.firestore {
              data.mosqueOwnerUid is string && data.mosqueOwnerUid.size() >= 1 && data.mosqueOwnerUid.size() <= 128 &&
              data.reportType in ['INCORRECT_TIME', 'INCORRECT_LOCATION', 'INCORRECT_CONTACT', 'DUPLICATE', 'FAKE', 'OTHER'] &&
              data.description is string && data.description.size() >= 3 && data.description.size() <= 1000 &&
-             (!('reporterUid' in data) || (data.reporterUid is string && data.reporterUid.size() <= 128)) &&
+             data.reporterUid is string && data.reporterUid.size() >= 1 && data.reporterUid.size() <= 128 &&
              data.status in ['OPEN', 'RESOLVED', 'REJECTED'] &&
              (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128)) &&
              (!('resolution' in data) || (data.resolution is string && data.resolution.size() <= 500)) &&
@@ -188,7 +184,7 @@ service cloud.firestore {
 
     function isValidNotificationToken(data) {
       return data.fcmToken is string && data.fcmToken.size() >= 10 && data.fcmToken.size() <= 512 &&
-             (!('userId' in data) || (data.userId is string && data.userId.size() <= 128)) &&
+             data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
              data.subscribedMosqueIds is list && data.subscribedMosqueIds.size() <= 50 &&
              data.nearbyAlertsEnabled is bool &&
              data.scheduleChangeAlerts is bool &&
@@ -255,14 +251,16 @@ service cloud.firestore {
       allow delete: if isSuperAdmin() && isValidId(uid) && uid != request.auth.uid;
     }
 
+    // Verified mosques are publicly readable as directory listings; PENDING/REJECTED/SUSPENDED
+    // mosques are restricted to their owner, assigned admins, and super-admins.
     match /mosques/{mosqueId} {
       allow get: if isValidId(mosqueId) && (
-        existing().verificationStatus in ['VERIFIED', 'PENDING'] ||
+        existing().verificationStatus == 'VERIFIED' ||
         isSuperAdmin() ||
         (isSignedIn() && (existing().ownerUid == request.auth.uid || request.auth.uid in existing().adminUids))
       );
 
-      allow list: if resource.data.verificationStatus in ['VERIFIED', 'PENDING'] ||
+      allow list: if resource.data.verificationStatus == 'VERIFIED' ||
                      (isSignedIn() && resource.data.ownerUid == request.auth.uid) ||
                      (isSignedIn() && request.auth.uid in resource.data.adminUids) ||
                      isBootstrappedSuperAdmin();
@@ -270,12 +268,20 @@ service cloud.firestore {
       allow create: if isSignedIn() &&
                        isValidId(mosqueId) &&
                        incoming().ownerUid == request.auth.uid &&
-                       incoming().verificationStatus == 'PENDING' &&
-                       incoming().adminUids.size() == 0 &&
-                       !('verifiedByUid' in incoming()) &&
-                       !('rejectionReason' in incoming()) &&
+                       (
+                         (
+                           incoming().verificationStatus == 'PENDING' &&
+                           incoming().adminUids.size() == 0 &&
+                           !('verifiedByUid' in incoming()) &&
+                           !('rejectionReason' in incoming())
+                         ) || (
+                           isSuperAdmin() &&
+                           incoming().verificationStatus in ['PENDING', 'VERIFIED'] &&
+                           incoming().verifiedByUid == request.auth.uid
+                         )
+                       ) &&
                        incoming().keys().hasAll(['name', 'country', 'countryCode', 'province', 'city', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'verificationStatus', 'ownerUid', 'adminUids', 'timezone', 'createdAt', 'updatedAt', 'lastScheduleUpdatedAt']) &&
-                       incoming().keys().hasOnly(['name', 'country', 'countryCode', 'province', 'city', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'publicContactNumber', 'imageUrl', 'additionalInfo', 'verificationStatus', 'rejectionReason', 'verifiedByUid', 'ownerUid', 'adminUids', 'timezone', 'googlePlaceId', 'createdAt', 'updatedAt', 'lastScheduleUpdatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'nameLower', 'country', 'countryCode', 'province', 'city', 'cityLower', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'publicContactNumber', 'imageUrl', 'additionalInfo', 'verificationStatus', 'rejectionReason', 'verifiedByUid', 'ownerUid', 'adminUids', 'timezone', 'googlePlaceId', 'createdAt', 'updatedAt', 'lastScheduleUpdatedAt']) &&
                        isValidMosque(incoming());
 
       allow update: if isSignedIn() && isValidId(mosqueId) && isValidMosque(incoming()) && (
@@ -283,7 +289,7 @@ service cloud.firestore {
           isSuperAdmin() &&
           incoming().ownerUid == existing().ownerUid &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'country', 'countryCode', 'province', 'city', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'publicContactNumber', 'imageUrl', 'additionalInfo', 'verificationStatus', 'rejectionReason', 'verifiedByUid', 'adminUids', 'timezone', 'googlePlaceId', 'updatedAt', 'lastScheduleUpdatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameLower', 'country', 'countryCode', 'province', 'city', 'cityLower', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'publicContactNumber', 'imageUrl', 'additionalInfo', 'verificationStatus', 'rejectionReason', 'verifiedByUid', 'adminUids', 'timezone', 'googlePlaceId', 'updatedAt', 'lastScheduleUpdatedAt'])
         ) || (
           (existing().ownerUid == request.auth.uid || request.auth.uid in existing().adminUids) &&
           existing().verificationStatus in ['PENDING', 'VERIFIED'] &&
@@ -291,7 +297,7 @@ service cloud.firestore {
           incoming().verificationStatus == existing().verificationStatus &&
           incoming().adminUids == existing().adminUids &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'country', 'countryCode', 'province', 'city', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'publicContactNumber', 'imageUrl', 'additionalInfo', 'timezone', 'googlePlaceId', 'updatedAt', 'lastScheduleUpdatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'nameLower', 'country', 'countryCode', 'province', 'city', 'cityLower', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'publicContactNumber', 'imageUrl', 'additionalInfo', 'timezone', 'googlePlaceId', 'updatedAt', 'lastScheduleUpdatedAt'])
         )
       );
 
@@ -299,21 +305,27 @@ service cloud.firestore {
     }
 
     match /mosqueSuggestions/{suggestionId} {
-      allow get: if isValidId(suggestionId) && isSuperAdmin();
-      allow list: if isBootstrappedSuperAdmin();
+      allow get: if isSignedIn() && isValidId(suggestionId) && (
+        existing().submittedByUid == request.auth.uid || isSuperAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.submittedByUid == request.auth.uid || isBootstrappedSuperAdmin()
+      );
 
-      allow create: if isValidId(suggestionId) &&
+      allow create: if isSignedIn() &&
+                       isValidId(suggestionId) &&
                        incoming().status == 'PENDING' &&
+                       incoming().submittedByUid == request.auth.uid &&
                        !('reviewedByUid' in incoming()) &&
                        !('reviewNotes' in incoming()) &&
-                       (!('submittedByUid' in incoming()) || (isSignedIn() && incoming().submittedByUid == request.auth.uid)) &&
-                       incoming().keys().hasAll(['name', 'country', 'city', 'address', 'latitude', 'longitude', 'geohash', 'status', 'createdAt']) &&
+                       incoming().keys().hasAll(['name', 'country', 'city', 'address', 'latitude', 'longitude', 'geohash', 'status', 'submittedByUid', 'createdAt']) &&
                        incoming().keys().hasOnly(['name', 'country', 'countryCode', 'province', 'city', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'publicContactNumber', 'additionalInfo', 'timezone', 'status', 'submittedByUid', 'reviewedByUid', 'reviewNotes', 'createdAt']) &&
                        isValidMosqueSuggestion(incoming());
 
       allow update: if isSuperAdmin() &&
                        isValidId(suggestionId) &&
                        isValidMosqueSuggestion(incoming()) &&
+                       incoming().submittedByUid == existing().submittedByUid &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedByUid', 'reviewNotes']);
 
@@ -402,17 +414,22 @@ service cloud.firestore {
 
     match /mosqueReports/{reportId} {
       allow get: if isSignedIn() && isValidId(reportId) && (
-        existing().mosqueOwnerUid == request.auth.uid || isSuperAdmin()
+        existing().reporterUid == request.auth.uid ||
+        existing().mosqueOwnerUid == request.auth.uid ||
+        isSuperAdmin()
       );
       allow list: if isSignedIn() && (
-        resource.data.mosqueOwnerUid == request.auth.uid || isBootstrappedSuperAdmin()
+        resource.data.reporterUid == request.auth.uid ||
+        resource.data.mosqueOwnerUid == request.auth.uid ||
+        isBootstrappedSuperAdmin()
       );
-      allow create: if isValidId(reportId) &&
+      allow create: if isSignedIn() &&
+                       isValidId(reportId) &&
                        incoming().status == 'OPEN' &&
+                       incoming().reporterUid == request.auth.uid &&
                        !('reviewedByUid' in incoming()) &&
                        !('resolution' in incoming()) &&
-                       (!('reporterUid' in incoming()) || (isSignedIn() && incoming().reporterUid == request.auth.uid)) &&
-                       incoming().keys().hasAll(['mosqueId', 'mosqueName', 'mosqueOwnerUid', 'reportType', 'description', 'status', 'createdAt']) &&
+                       incoming().keys().hasAll(['mosqueId', 'mosqueName', 'mosqueOwnerUid', 'reportType', 'description', 'reporterUid', 'status', 'createdAt']) &&
                        incoming().keys().hasOnly(['mosqueId', 'mosqueName', 'mosqueOwnerUid', 'reportType', 'description', 'reporterUid', 'status', 'reviewedByUid', 'resolution', 'createdAt']) &&
                        isValidMosqueReport(incoming()) &&
                        exists(/databases/$(database)/documents/mosques/$(incoming().mosqueId)) &&
@@ -421,6 +438,7 @@ service cloud.firestore {
       allow update: if isSignedIn() && isValidId(reportId) && isValidMosqueReport(incoming()) &&
                        incoming().mosqueId == existing().mosqueId &&
                        incoming().mosqueOwnerUid == existing().mosqueOwnerUid &&
+                       incoming().reporterUid == existing().reporterUid &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedByUid', 'resolution']) &&
                        (isSuperAdmin() || existing().mosqueOwnerUid == request.auth.uid);
@@ -441,16 +459,27 @@ service cloud.firestore {
     }
 
     match /notificationTokens/{tokenId} {
-      allow get, delete: if isValidId(tokenId) && (
-        (isSignedIn() && ('userId' in existing()) && existing().userId == request.auth.uid) ||
-        isSuperAdmin()
+      allow get: if isSignedIn() && isValidId(tokenId) && (
+        existing().userId == request.auth.uid || isSuperAdmin()
       );
-      allow list: if isBootstrappedSuperAdmin();
-      allow create, update: if isValidId(tokenId) &&
-                               isValidNotificationToken(incoming()) &&
-                               (!('userId' in incoming()) || (isSignedIn() && incoming().userId == request.auth.uid)) &&
-                               incoming().keys().hasAll(['fcmToken', 'subscribedMosqueIds', 'nearbyAlertsEnabled', 'scheduleChangeAlerts', 'jummahAlerts', 'geohashPrefix', 'updatedAt']) &&
-                               incoming().keys().hasOnly(['fcmToken', 'userId', 'subscribedMosqueIds', 'nearbyAlertsEnabled', 'scheduleChangeAlerts', 'jummahAlerts', 'geohashPrefix', 'updatedAt']);
+      allow list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid || isBootstrappedSuperAdmin()
+      );
+      allow create: if isSignedIn() &&
+                       isValidId(tokenId) &&
+                       isValidNotificationToken(incoming()) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['fcmToken', 'userId', 'subscribedMosqueIds', 'nearbyAlertsEnabled', 'scheduleChangeAlerts', 'jummahAlerts', 'geohashPrefix', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['fcmToken', 'userId', 'subscribedMosqueIds', 'nearbyAlertsEnabled', 'scheduleChangeAlerts', 'jummahAlerts', 'geohashPrefix', 'updatedAt']);
+      allow update: if isSignedIn() &&
+                       isValidId(tokenId) &&
+                       isValidNotificationToken(incoming()) &&
+                       existing().userId == request.auth.uid &&
+                       incoming().userId == existing().userId &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['fcmToken', 'subscribedMosqueIds', 'nearbyAlertsEnabled', 'scheduleChangeAlerts', 'jummahAlerts', 'geohashPrefix', 'updatedAt']);
+      allow delete: if isSignedIn() && isValidId(tokenId) && (
+        existing().userId == request.auth.uid || isSuperAdmin()
+      );
     }
 
     match /adminAuditLogs/{logId} {

@@ -19,11 +19,20 @@ import com.google.firebase.auth.auth
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.tasks.await
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+
+data class PagedListResult<T>(
+    val items: List<T>,
+    val nextCursor: DocumentSnapshot? = null,
+    val hasMore: Boolean = false
+)
 
 class ImamRepository(
     private val db: FirebaseFirestore,
@@ -33,21 +42,32 @@ class ImamRepository(
         Firebase.auth.currentUser?.uid
             ?: throw IllegalStateException("Imam must be signed in before modifying mosque data.")
 
-    suspend fun loadMyMosques(): Result<List<Mosque>> {
+    suspend fun loadMyMosques(limitPerQuery: Long = 20L): Result<List<Mosque>> {
         val uid = try {
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
         return try {
-            val ownedSnap = db.collection("mosques")
-                .whereEqualTo("ownerUid", uid)
-                .get()
-                .await()
-            val adminSnap = db.collection("mosques")
-                .whereArrayContains("adminUids", uid)
-                .get()
-                .await()
+            val (ownedSnap, adminSnap) = coroutineScope {
+                val ownedDef = async {
+                    db.collection("mosques")
+                        .whereEqualTo("ownerUid", uid)
+                        .orderBy("updatedAt", Query.Direction.DESCENDING)
+                        .limit(limitPerQuery)
+                        .get()
+                        .await()
+                }
+                val adminDef = async {
+                    db.collection("mosques")
+                        .whereArrayContains("adminUids", uid)
+                        .orderBy("updatedAt", Query.Direction.DESCENDING)
+                        .limit(limitPerQuery)
+                        .get()
+                        .await()
+                }
+                ownedDef.await() to adminDef.await()
+            }
             val merged = linkedMapOf<String, Mosque>()
             ownedSnap.toObjects(Mosque::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 .forEach { merged[it.id] = it }
@@ -89,13 +109,17 @@ class ImamRepository(
         val mosqueId = "msq_${UUID.randomUUID().toString().replace("-", "").take(20)}"
         val path = "mosques/$mosqueId"
         return try {
+            val trimmedName = name.trim().take(140)
+            val trimmedCity = city.trim().take(80)
             val geohash = GeohashUtil.encode(latitude, longitude, 7)
             val payload = mutableMapOf<String, Any?>(
-                "name" to name.trim().take(140),
+                "name" to trimmedName,
+                "nameLower" to trimmedName.lowercase(),
                 "country" to country.trim().take(80),
                 "countryCode" to countryCode.trim().uppercase().take(4).ifBlank { "XX" },
                 "province" to province.trim().take(80),
-                "city" to city.trim().take(80),
+                "city" to trimmedCity,
+                "cityLower" to trimmedCity.lowercase(),
                 "locality" to locality.trim().take(100),
                 "address" to address.trim().take(300),
                 "latitude" to latitude.coerceIn(-90.0, 90.0),
@@ -142,13 +166,17 @@ class ImamRepository(
         val path = "mosques/$mosqueId"
         return try {
             requireUserId()
+            val trimmedName = name.trim().take(140)
+            val trimmedCity = city.trim().take(80)
             val geohash = GeohashUtil.encode(latitude, longitude, 7)
             val updates = mutableMapOf<String, Any?>(
-                "name" to name.trim().take(140),
+                "name" to trimmedName,
+                "nameLower" to trimmedName.lowercase(),
                 "country" to country.trim().take(80),
                 "countryCode" to countryCode.trim().uppercase().take(4).ifBlank { "XX" },
                 "province" to province.trim().take(80),
-                "city" to city.trim().take(80),
+                "city" to trimmedCity,
+                "cityLower" to trimmedCity.lowercase(),
                 "locality" to locality.trim().take(100),
                 "address" to address.trim().take(300),
                 "latitude" to latitude.coerceIn(-90.0, 90.0),
@@ -171,14 +199,34 @@ class ImamRepository(
         }
     }
 
-    suspend fun loadSchedulesForMosque(mosqueId: String): Result<List<PrayerSchedule>> {
+    suspend fun loadSchedulesForMosque(
+        mosqueId: String,
+        isOwner: Boolean = true,
+        limitCount: Long = 20L
+    ): Result<List<PrayerSchedule>> {
+        val uid = try {
+            requireUserId()
+        } catch (e: Exception) {
+            return Result.failure(e)
+        }
         return try {
-            val uid = requireUserId()
-            val snap = db.collection("prayerSchedules")
-                .whereEqualTo("mosqueId", mosqueId)
-                .whereEqualTo("ownerUid", uid)
-                .get()
-                .await()
+            val snap = if (isOwner) {
+                db.collection("prayerSchedules")
+                    .whereEqualTo("mosqueId", mosqueId)
+                    .whereEqualTo("ownerUid", uid)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .limit(limitCount)
+                    .get()
+                    .await()
+            } else {
+                db.collection("prayerSchedules")
+                    .whereEqualTo("mosqueId", mosqueId)
+                    .whereArrayContains("adminUids", uid)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .limit(limitCount)
+                    .get()
+                    .await()
+            }
             val list = snap.toObjects(PrayerSchedule::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             if (list.isNotEmpty()) {
                 dao.upsertSchedules(list.map { it.toEntity() })
@@ -191,9 +239,14 @@ class ImamRepository(
                 val publicSnap = db.collection("prayerSchedules")
                     .whereEqualTo("mosqueId", mosqueId)
                     .whereEqualTo("publicVisible", true)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .limit(limitCount)
                     .get()
                     .await()
                 val list = publicSnap.toObjects(PrayerSchedule::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                if (list.isNotEmpty()) {
+                    dao.upsertSchedules(list.map { it.toEntity() })
+                }
                 Result.success(list)
             } catch (e2: CancellationException) {
                 throw e2
@@ -204,6 +257,11 @@ class ImamRepository(
         }
     }
 
+    /**
+     * Atomically writes the prayerSchedule document, updates the parent mosque's
+     * lastScheduleUpdatedAt timestamp, and appends an immutable scheduleHistory record
+     * in a single Firestore WriteBatch.
+     */
     suspend fun publishPrayerSchedule(
         mosque: Mosque,
         scheduleId: String?,
@@ -267,6 +325,12 @@ class ImamRepository(
                 1L
             }
 
+            val mosqueRef = db.collection("mosques").document(mosque.id)
+            val historyId = "hist_${UUID.randomUUID().toString().replace("-", "").take(20)}"
+            val historyRef = db.collection("scheduleHistory").document(historyId)
+            val newSummary = buildScheduleSummary(scheduleType, label, dailyPrayerTimes, sunriseTime)
+
+            val batch = db.batch()
             if (existingSnap.exists()) {
                 val updatePayload = mutableMapOf<String, Any>(
                     "scheduleType" to scheduleType.name,
@@ -286,7 +350,7 @@ class ImamRepository(
                 if (monthlyMap.isNotEmpty()) {
                     updatePayload["monthlyOverrides"] = monthlyMap
                 }
-                docRef.update(updatePayload).await()
+                batch.update(docRef, updatePayload)
             } else {
                 val createPayload = mutableMapOf<String, Any>(
                     "mosqueId" to mosque.id,
@@ -310,21 +374,19 @@ class ImamRepository(
                 if (monthlyMap.isNotEmpty()) {
                     createPayload["monthlyOverrides"] = monthlyMap
                 }
-                docRef.set(createPayload).await()
+                batch.set(docRef, createPayload)
             }
 
-            // Update mosque's lastScheduleUpdatedAt timestamp
-            db.collection("mosques").document(mosque.id).update(
+            batch.update(
+                mosqueRef,
                 mapOf(
                     "lastScheduleUpdatedAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
 
-            // Record immutable schedule history
-            val historyId = "hist_${UUID.randomUUID().toString().replace("-", "").take(20)}"
-            val newSummary = buildScheduleSummary(scheduleType, label, dailyPrayerTimes, sunriseTime)
-            db.collection("scheduleHistory").document(historyId).set(
+            batch.set(
+                historyRef,
                 mapOf(
                     "mosqueId" to mosque.id,
                     "scheduleId" to targetId,
@@ -335,16 +397,39 @@ class ImamRepository(
                     "updatedByUid" to uid,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
-            ).await()
+            )
 
-            // Remove any pending offline sync for this schedule
+            batch.commit().await()
+
+            dao.upsertSchedules(
+                listOf(
+                    PrayerSchedule(
+                        id = targetId,
+                        mosqueId = mosque.id,
+                        ownerUid = mosque.ownerUid,
+                        adminUids = mosque.adminUids,
+                        publicVisible = true,
+                        scheduleType = scheduleType.name,
+                        label = label.trim().take(100),
+                        effectiveStartDate = effectiveStartDate.trim(),
+                        effectiveEndDate = effectiveEndDate.trim(),
+                        timezone = mosque.timezone,
+                        dailyPrayerTimes = dailyPrayerTimes,
+                        monthlyOverrides = monthlyOverrides,
+                        sunriseTime = sunriseTime.trim().take(10),
+                        jummahSessions = jummahSessions.take(10),
+                        eidSessions = eidSessions.take(10),
+                        createdByUid = uid,
+                        version = newVersion
+                    ).toEntity()
+                )
+            )
             dao.deletePendingSync(targetId)
             Result.success(targetId)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.WRITE, path)
-            // Queue locally if network error and return failure with explanation
             queueOfflineScheduleEdit(
                 targetId = targetId,
                 mosqueId = mosque.id,
@@ -423,19 +508,32 @@ class ImamRepository(
         )
     }
 
-    suspend fun loadMyMosqueReports(): Result<List<MosqueReport>> {
+    suspend fun loadMyMosqueReportsPaged(
+        pageSize: Long = 20L,
+        cursor: DocumentSnapshot? = null
+    ): Result<PagedListResult<MosqueReport>> {
         val uid = try {
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
         return try {
-            val snap = db.collection("mosqueReports")
+            var q = db.collection("mosqueReports")
                 .whereEqualTo("mosqueOwnerUid", uid)
-                .get()
-                .await()
+                .orderBy("createdAt", Query.Direction.DESCENDING)
+                .limit(pageSize)
+            if (cursor != null) {
+                q = q.startAfter(cursor)
+            }
+            val snap = q.get().await()
             val list = snap.toObjects(MosqueReport::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            Result.success(list)
+            Result.success(
+                PagedListResult(
+                    items = list,
+                    nextCursor = snap.documents.lastOrNull(),
+                    hasMore = snap.size().toLong() >= pageSize
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -444,20 +542,46 @@ class ImamRepository(
         }
     }
 
-    suspend fun loadScheduleHistory(mosqueId: String): Result<List<ScheduleHistoryEntry>> {
+    suspend fun loadMyMosqueReports(): Result<List<MosqueReport>> =
+        loadMyMosqueReportsPaged().map { it.items }
+
+    suspend fun loadScheduleHistoryPaged(
+        mosqueId: String,
+        isOwner: Boolean = true,
+        pageSize: Long = 20L,
+        cursor: DocumentSnapshot? = null
+    ): Result<PagedListResult<ScheduleHistoryEntry>> {
         val uid = try {
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
         return try {
-            val snap = db.collection("scheduleHistory")
-                .whereEqualTo("mosqueId", mosqueId)
-                .whereEqualTo("ownerUid", uid)
-                .get()
-                .await()
+            var q = if (isOwner) {
+                db.collection("scheduleHistory")
+                    .whereEqualTo("mosqueId", mosqueId)
+                    .whereEqualTo("ownerUid", uid)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .limit(pageSize)
+            } else {
+                db.collection("scheduleHistory")
+                    .whereEqualTo("mosqueId", mosqueId)
+                    .whereArrayContains("adminUids", uid)
+                    .orderBy("updatedAt", Query.Direction.DESCENDING)
+                    .limit(pageSize)
+            }
+            if (cursor != null) {
+                q = q.startAfter(cursor)
+            }
+            val snap = q.get().await()
             val list = snap.toObjects(ScheduleHistoryEntry::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-            Result.success(list.sortedByDescending { it.updatedAt?.toDate()?.time ?: 0L })
+            Result.success(
+                PagedListResult(
+                    items = list,
+                    nextCursor = snap.documents.lastOrNull(),
+                    hasMore = snap.size().toLong() >= pageSize
+                )
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -465,6 +589,9 @@ class ImamRepository(
             Result.failure(e)
         }
     }
+
+    suspend fun loadScheduleHistory(mosqueId: String): Result<List<ScheduleHistoryEntry>> =
+        loadScheduleHistoryPaged(mosqueId).map { it.items }
 
     suspend fun resolveReportAsImam(reportId: String, resolution: String): Result<Unit> {
         val uid = try {

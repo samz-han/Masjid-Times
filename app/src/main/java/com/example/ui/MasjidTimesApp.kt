@@ -369,7 +369,9 @@ fun MasjidTimesApp(
                                     onClearReportMessage = detailVm::clearReportMessage,
                                     onOpenRegisterMosque = {
                                         navController.navigate("register") { launchSingleTop = true }
-                                    }
+                                    },
+                                    isSignedIn = session != null,
+                                    onRequireSignIn = { navController.navigate("auth") }
                                 )
                             }
 
@@ -440,7 +442,9 @@ fun MasjidTimesApp(
                                         onSyncPending = imamVm::syncPendingEdits,
                                         onUpdateMosqueInfo = imamVm::updateMosqueInfo,
                                         onResolveReport = imamVm::resolveReport,
-                                        onClearMessages = imamVm::clearMessages
+                                        onClearMessages = imamVm::clearMessages,
+                                        onLoadMoreReports = imamVm::loadMoreReports,
+                                        onLoadMoreHistory = imamVm::loadMoreHistory
                                     )
                                 }
                             }
@@ -470,7 +474,12 @@ fun MasjidTimesApp(
                                         onRemoveAdmin = adminVm::removeAdmin,
                                         onToggleSuperAdmin = adminVm::toggleSuperAdmin,
                                         onResolveReport = adminVm::resolveReport,
-                                        onClearMessages = adminVm::clearMessages
+                                        onClearMessages = adminVm::clearMessages,
+                                        onLoadMoreMosques = adminVm::loadMoreMosques,
+                                        onLoadMoreSuggestions = adminVm::loadMoreSuggestions,
+                                        onLoadMoreReports = adminVm::loadMoreReports,
+                                        onLoadMoreUsersAndAssignments = adminVm::loadMoreUsersAndAssignments,
+                                        onLoadMoreAuditLogs = adminVm::loadMoreAuditLogs
                                     )
                                 }
                             }

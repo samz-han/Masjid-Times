@@ -89,13 +89,14 @@ fun MasjidSecondaryButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     enabled: Boolean = true,
+    isLoading: Boolean = false,
     tonal: Boolean = false,
     height: Dp = 48.dp
 ) {
     if (tonal) {
         FilledTonalButton(
             onClick = onClick,
-            enabled = enabled,
+            enabled = enabled && !isLoading,
             shape = MasjidButtonShape,
             contentPadding = MasjidButtonPadding,
             modifier = modifier.defaultMinSize(minHeight = height)
@@ -103,14 +104,14 @@ fun MasjidSecondaryButton(
             MasjidButtonContent(
                 text = text,
                 icon = icon,
-                isLoading = false,
+                isLoading = isLoading,
                 spinnerTint = MaterialTheme.colorScheme.onSecondaryContainer
             )
         }
     } else {
         OutlinedButton(
             onClick = onClick,
-            enabled = enabled,
+            enabled = enabled && !isLoading,
             shape = MasjidButtonShape,
             contentPadding = MasjidButtonPadding,
             modifier = modifier.defaultMinSize(minHeight = height)
@@ -118,7 +119,7 @@ fun MasjidSecondaryButton(
             MasjidButtonContent(
                 text = text,
                 icon = icon,
-                isLoading = false,
+                isLoading = isLoading,
                 spinnerTint = MaterialTheme.colorScheme.primary
             )
         }
