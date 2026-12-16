@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.example.domain.model.EidSession
 import com.example.domain.model.JummahSession
 import com.example.domain.model.Mosque
@@ -21,7 +23,7 @@ import java.util.Date
         FavouriteMosqueEntity::class,
         PendingScheduleSyncEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class MasjidDatabase : RoomDatabase() {
@@ -31,13 +33,22 @@ abstract class MasjidDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: MasjidDatabase? = null
 
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE cached_mosques ADD COLUMN googlePlaceId TEXT")
+            }
+        }
+
         fun getInstance(context: Context): MasjidDatabase =
             INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
                     context.applicationContext,
                     MasjidDatabase::class.java,
                     "masjid_times_cache.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .addMigrations(MIGRATION_1_2)
+                    .build()
+                    .also { INSTANCE = it }
             }
     }
 }
@@ -68,7 +79,8 @@ object RoomModelMapper {
             createdAtMillis = createdAtMillis,
             updatedAtMillis = updatedAtMillis,
             lastScheduleUpdatedAtMillis = lastScheduleUpdatedAtMillis,
-            cachedAtMillis = cachedAtMillis
+            cachedAtMillis = cachedAtMillis,
+            googlePlaceId = googlePlaceId
         )
     }
 
@@ -100,6 +112,8 @@ object RoomModelMapper {
             ownerUid = ownerUid,
             adminUids = adminList,
             timezone = timezone,
+            googlePlaceId = googlePlaceId,
+            isGooglePlaceResult = false,
             createdAt = if (createdAtMillis > 0) Timestamp(Date(createdAtMillis)) else null,
             updatedAt = if (updatedAtMillis > 0) Timestamp(Date(updatedAtMillis)) else null,
             lastScheduleUpdatedAt = if (lastScheduleUpdatedAtMillis > 0) Timestamp(Date(lastScheduleUpdatedAtMillis)) else null

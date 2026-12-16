@@ -29,6 +29,9 @@ interface MasjidDao {
     @Query("SELECT * FROM cached_schedules WHERE mosqueId = :mosqueId")
     suspend fun getSchedulesForMosqueOnce(mosqueId: String): List<CachedScheduleEntity>
 
+    @Query("SELECT * FROM cached_schedules WHERE mosqueId IN (:mosqueIds)")
+    suspend fun getSchedulesForMosquesOnce(mosqueIds: List<String>): List<CachedScheduleEntity>
+
     @Query("SELECT * FROM cached_schedules")
     suspend fun getAllCachedSchedulesOnce(): List<CachedScheduleEntity>
 

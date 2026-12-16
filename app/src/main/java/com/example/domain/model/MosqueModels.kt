@@ -4,6 +4,7 @@ import androidx.annotation.Keep
 import com.example.i18n.AppStrings
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.Exclude
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
@@ -14,6 +15,14 @@ enum class VerificationStatus {
         fun fromRaw(raw: String?): VerificationStatus =
             entries.firstOrNull { it.name == raw } ?: PENDING
     }
+}
+
+enum class MosqueBadgeType {
+    APP_VERIFIED,
+    PENDING_VERIFICATION,
+    FOUND_ON_GOOGLE_MAPS,
+    REJECTED,
+    SUSPENDED
 }
 
 enum class ScheduleType {
@@ -118,12 +127,26 @@ data class Mosque(
     val ownerUid: String = "",
     val adminUids: List<String> = emptyList(),
     val timezone: String = "UTC",
+    val googlePlaceId: String? = null,
+    @get:Exclude @set:Exclude var isGooglePlaceResult: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null,
     @ServerTimestamp val lastScheduleUpdatedAt: Timestamp? = null
 ) {
     val statusEnum: VerificationStatus
         get() = VerificationStatus.fromRaw(verificationStatus)
+
+    val badgeType: MosqueBadgeType
+        get() = if (isGooglePlaceResult) {
+            MosqueBadgeType.FOUND_ON_GOOGLE_MAPS
+        } else {
+            when (statusEnum) {
+                VerificationStatus.VERIFIED -> MosqueBadgeType.APP_VERIFIED
+                VerificationStatus.PENDING -> MosqueBadgeType.PENDING_VERIFICATION
+                VerificationStatus.REJECTED -> MosqueBadgeType.REJECTED
+                VerificationStatus.SUSPENDED -> MosqueBadgeType.SUSPENDED
+            }
+        }
 
     val createdAtMillis: Long
         get() = createdAt?.toDate()?.time ?: 0L

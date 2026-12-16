@@ -101,7 +101,8 @@ fun MasjidTimesApp(
                 appContext = container.appContext,
                 mosqueRepository = container.mosqueRepository,
                 prefsRepo = container.prefsRepository,
-                locationService = container.locationService
+                locationService = container.locationService,
+                placesDataSource = container.placesDataSource
             )
         }
     )
@@ -297,7 +298,14 @@ fun MasjidTimesApp(
                                         navController.navigate("detail/$id")
                                     },
                                     onToggleFavourite = homeViewModel::toggleFavourite,
-                                    onSearchArea = homeViewModel::selectManualLocation
+                                    onSearchArea = { lat, lng, radiusKm, label ->
+                                        homeViewModel.searchMapArea(
+                                            lat = lat,
+                                            lng = lng,
+                                            radiusKm = radiusKm,
+                                            label = label
+                                        )
+                                    }
                                 )
                             }
 
@@ -358,7 +366,10 @@ fun MasjidTimesApp(
                                         navController.navigate("map?focusId=$id") { launchSingleTop = true }
                                     },
                                     onSubmitReport = detailVm::submitReport,
-                                    onClearReportMessage = detailVm::clearReportMessage
+                                    onClearReportMessage = detailVm::clearReportMessage,
+                                    onOpenRegisterMosque = {
+                                        navController.navigate("register") { launchSingleTop = true }
+                                    }
                                 )
                             }
 

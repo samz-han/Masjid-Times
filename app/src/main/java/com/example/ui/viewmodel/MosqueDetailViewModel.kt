@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 
 data class MosqueDetailUiState(
     val isLoading: Boolean = true,
+    val isRefreshing: Boolean = false,
     val mosque: Mosque? = null,
     val allSchedules: List<PrayerSchedule> = emptyList(),
     val resolvedSchedule: ResolvedDailySchedule? = null,
@@ -61,27 +62,57 @@ class MosqueDetailViewModel(
 
     fun load() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, errorMessage = null) }
-            val (mosque, schedules) = mosqueRepository.loadMosqueDetails(mosqueId)
-            if (mosque == null) {
-                _uiState.update { it.copy(isLoading = false, errorMessage = "Mosque not found") }
+            // Instant Room/transient display first
+            val (cachedMosque, cachedSchedules) = mosqueRepository.loadCachedMosqueDetails(mosqueId)
+            if (cachedMosque != null) {
+                emitMosque(
+                    mosque = cachedMosque,
+                    schedules = cachedSchedules,
+                    isRefreshing = !cachedMosque.isGooglePlaceResult && !mosqueId.startsWith("gplace_")
+                )
+            } else {
+                _uiState.update { it.copy(isLoading = true, isRefreshing = true, errorMessage = null) }
+            }
+
+            if (mosqueId.startsWith("gplace_") || cachedMosque?.isGooglePlaceResult == true) {
+                if (cachedMosque == null) {
+                    _uiState.update { it.copy(isLoading = false, isRefreshing = false, errorMessage = "Mosque not found") }
+                }
                 return@launch
             }
-            val now = System.currentTimeMillis()
-            val active = MosqueTimeUtils.resolveScheduleForToday(schedules, mosque.timezone, now)
-            val resolved = MosqueTimeUtils.resolveDailyTimes(active, mosque.timezone, now)
-            val next = MosqueTimeUtils.computeNextJamaat(resolved, now)
-            val dist = GeohashUtil.distanceKm(userLat, userLng, mosque.latitude, mosque.longitude)
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    mosque = mosque,
-                    allSchedules = schedules,
-                    resolvedSchedule = resolved,
-                    nextPrayer = next,
-                    distanceKm = dist
-                )
+
+            val (freshMosque, freshSchedules) = mosqueRepository.loadMosqueDetails(mosqueId)
+            if (freshMosque == null && cachedMosque == null) {
+                _uiState.update { it.copy(isLoading = false, isRefreshing = false, errorMessage = "Mosque not found") }
+                return@launch
             }
+            val finalMosque = freshMosque ?: cachedMosque!!
+            val finalSchedules = if (freshSchedules.isNotEmpty()) freshSchedules else cachedSchedules
+            emitMosque(mosque = finalMosque, schedules = finalSchedules, isRefreshing = false)
+        }
+    }
+
+    private fun emitMosque(
+        mosque: Mosque,
+        schedules: List<PrayerSchedule>,
+        isRefreshing: Boolean
+    ) {
+        val now = System.currentTimeMillis()
+        val active = MosqueTimeUtils.resolveScheduleForToday(schedules, mosque.timezone, now)
+        val resolved = MosqueTimeUtils.resolveDailyTimes(active, mosque.timezone, now)
+        val next = MosqueTimeUtils.computeNextJamaat(resolved, now)
+        val dist = GeohashUtil.distanceKm(userLat, userLng, mosque.latitude, mosque.longitude)
+        _uiState.update {
+            it.copy(
+                isLoading = false,
+                isRefreshing = isRefreshing,
+                mosque = mosque,
+                allSchedules = schedules,
+                resolvedSchedule = resolved,
+                nextPrayer = next,
+                distanceKm = dist,
+                errorMessage = null
+            )
         }
     }
 

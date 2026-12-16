@@ -358,7 +358,7 @@ class ResponsiveUiRobolectricTest {
                     onSwitchToListView = {},
                     onOpenMosqueDetail = {},
                     onToggleFavourite = {},
-                    onSearchArea = { _, _, _ -> }
+                    onSearchArea = { _, _, _, _ -> }
                 )
             }
         }

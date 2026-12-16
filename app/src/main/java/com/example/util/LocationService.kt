@@ -4,18 +4,22 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.pm.PackageManager
+import android.location.Location
 import androidx.core.content.ContextCompat
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 import com.google.android.gms.tasks.CancellationTokenSource
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
 import kotlin.coroutines.resume
 
 data class GeoPointResult(
     val latitude: Double,
     val longitude: Double,
     val label: String,
-    val isGps: Boolean
+    val isGps: Boolean,
+    val timeMillis: Long = System.currentTimeMillis()
 )
 
 data class WorldCityPreset(
@@ -60,42 +64,49 @@ class LocationService(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    suspend fun getCurrentLocation(): GeoPointResult? {
+    suspend fun getLastKnownLocation(maxAgeMillis: Long = DEFAULT_RECENT_AGE_MILLIS): GeoPointResult? {
         if (!hasLocationPermission()) return null
-        return suspendCancellableCoroutine { cont ->
-            val cts = CancellationTokenSource()
-            fusedClient.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, cts.token)
-                .addOnSuccessListener { location ->
-                    if (location != null) {
-                        cont.resume(
-                            GeoPointResult(
-                                latitude = location.latitude,
-                                longitude = location.longitude,
-                                label = String.format(java.util.Locale.US, "%.4f, %.4f", location.latitude, location.longitude),
-                                isGps = true
-                            )
-                        )
-                    } else {
-                        fusedClient.lastLocation
-                            .addOnSuccessListener { last ->
-                                if (last != null) {
-                                    cont.resume(
-                                        GeoPointResult(
-                                            latitude = last.latitude,
-                                            longitude = last.longitude,
-                                            label = String.format(java.util.Locale.US, "%.4f, %.4f", last.latitude, last.longitude),
-                                            isGps = true
-                                        )
-                                    )
-                                } else {
-                                    cont.resume(null)
-                                }
-                            }
-                            .addOnFailureListener { cont.resume(null) }
+        return withTimeoutOrNull(1_000L) {
+            suspendCancellableCoroutine { cont ->
+                fusedClient.lastLocation
+                    .addOnSuccessListener { last ->
+                        if (last != null && (maxAgeMillis <= 0L || System.currentTimeMillis() - last.time <= maxAgeMillis)) {
+                            cont.resume(last.toGeoPoint())
+                        } else {
+                            cont.resume(null)
+                        }
                     }
-                }
-                .addOnFailureListener { cont.resume(null) }
-            cont.invokeOnCancellation { cts.cancel() }
+                    .addOnFailureListener { cont.resume(null) }
+            }
         }
+    }
+
+    @SuppressLint("MissingPermission")
+    suspend fun getCurrentLocation(timeoutMillis: Long = 4_500L): GeoPointResult? {
+        if (!hasLocationPermission()) return null
+        val fresh = withTimeoutOrNull(timeoutMillis) {
+            suspendCancellableCoroutine<GeoPointResult?> { cont ->
+                val cts = CancellationTokenSource()
+                fusedClient.getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, cts.token)
+                    .addOnSuccessListener { location ->
+                        cont.resume(location?.toGeoPoint())
+                    }
+                    .addOnFailureListener { cont.resume(null) }
+                cont.invokeOnCancellation { cts.cancel() }
+            }
+        }
+        return fresh ?: getLastKnownLocation(maxAgeMillis = -1L)
+    }
+
+    private fun Location.toGeoPoint(): GeoPointResult = GeoPointResult(
+        latitude = latitude,
+        longitude = longitude,
+        label = String.format(Locale.US, "%.4f, %.4f", latitude, longitude),
+        isGps = true,
+        timeMillis = time
+    )
+
+    companion object {
+        const val DEFAULT_RECENT_AGE_MILLIS = 5 * 60 * 1000L
     }
 }

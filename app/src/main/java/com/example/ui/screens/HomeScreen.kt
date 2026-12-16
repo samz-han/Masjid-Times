@@ -40,6 +40,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
@@ -329,6 +330,13 @@ fun HomeScreen(
                             }
                         }
                     }
+                    if (uiState.isRefreshing) {
+                        LinearProgressIndicator(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("home_refresh_indicator")
+                        )
+                    }
                 }
 
                 LazyColumn(
@@ -383,15 +391,49 @@ fun HomeScreen(
                         }
                     }
 
-                    if (uiState.isLoading) {
+                    if (uiState.placesWarningMessage != null || uiState.errorMessage != null) {
                         item {
-                            Box(
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 32.dp),
-                                contentAlignment = Alignment.Center
+                                    .testTag("home_partial_error_banner")
                             ) {
-                                CircularProgressIndicator()
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = uiState.errorMessage ?: strings.placesUnavailableNote,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    TextButton(
+                                        onClick = onRefresh,
+                                        modifier = Modifier.minimumInteractiveComponentSize()
+                                    ) {
+                                        Text(strings.retry, maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (uiState.isLoading && displayedList.isEmpty()) {
+                        items(3) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(112.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator(modifier = Modifier.size(24.dp))
+                                }
                             }
                         }
                     } else if (displayedList.isEmpty()) {
@@ -473,7 +515,7 @@ fun HomeScreen(
                         if (!showFavouritesOnly && uiState.canExpandRadius) {
                             item {
                                 MasjidSecondaryButton(
-                                    text = strings.loadMoreWorldwide,
+                                    text = if (uiState.searchRadiusKm < 40.0) strings.loadMoreNearby else strings.loadMoreWorldwide,
                                     onClick = onExpandRadius,
                                     modifier = Modifier
                                         .fillMaxWidth()

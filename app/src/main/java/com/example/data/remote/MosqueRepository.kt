@@ -17,10 +17,14 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class MosqueDiscoveryResult(
     val mosques: List<Mosque>,
@@ -35,6 +39,18 @@ class MosqueRepository(
     private val db: FirebaseFirestore,
     private val dao: MasjidDao
 ) {
+    // Ephemeral in-memory lookup so MosqueDetailScreen works seamlessly for Google Places mosques
+    // without ever persisting Places results to Room or Firestore.
+    private val transientMosquesById = ConcurrentHashMap<String, Mosque>()
+
+    fun registerTransientMosques(mosques: List<Mosque>) {
+        mosques.forEach { mosque ->
+            transientMosquesById[mosque.id] = mosque
+        }
+    }
+
+    fun getTransientMosque(mosqueId: String): Mosque? = transientMosquesById[mosqueId]
+
     fun observeFavourites(): Flow<List<FavouriteMosqueEntity>> = dao.observeFavourites()
 
     fun observeCachedMosques(): Flow<List<Mosque>> =
@@ -44,41 +60,29 @@ class MosqueRepository(
         dao.observeSchedulesForMosque(mosqueId).map { list -> list.map { it.toDomain() } }
 
     /**
-     * Progressive geohash discovery: starts tight (precision 5 -> ~5km) and widens automatically
-     * until results are found or worldwide paginated query is reached. Caches all retrieved records in Room.
+     * Concurrent geohash discovery: defaults to precision 5 (~5 km neighborhood + neighbors)
+     * without cascading automatically to worldwide scans on empty areas. Caches only Firebase
+     * mosques in Room (never Google Places results).
      */
     suspend fun discoverMosquesProgressive(
         latitude: Double,
         longitude: Double,
         minPrecision: Int = 5,
-        pageSize: Long = 25L
+        pageSize: Long = 25L,
+        radiusKm: Double = 5.0,
+        allowAutoExpand: Boolean = false
     ): MosqueDiscoveryResult {
-        val precisions = (minPrecision downTo 2).toList()
+        val targetPrecision = precisionForRadiusKm(radiusKm).coerceAtLeast(minPrecision)
+        val precisionsToTry = if (allowAutoExpand) {
+            (targetPrecision downTo 2).toList()
+        } else {
+            listOf(targetPrecision)
+        }
         val collected = linkedMapOf<String, Mosque>()
-        var precisionUsed = minPrecision
+        var precisionUsed = targetPrecision
 
         try {
-            for (precision in precisions) {
-                precisionUsed = precision
-                val prefixes = GeohashUtil.boundsAndNeighbors(latitude, longitude, precision)
-                for (prefix in prefixes) {
-                    val end = prefix + "\uf8ff"
-                    val snap = db.collection("mosques")
-                        .whereIn("verificationStatus", listOf("VERIFIED", "PENDING"))
-                        .orderBy("geohash")
-                        .startAt(prefix)
-                        .endAt(end)
-                        .limit(pageSize)
-                        .get()
-                        .await()
-                    val list = snap.toObjects(Mosque::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                    list.forEach { collected[it.id] = it }
-                    if (collected.size >= pageSize.toInt()) break
-                }
-                if (collected.isNotEmpty()) break
-            }
-
-            if (collected.isEmpty()) {
+            if (targetPrecision == 0) {
                 precisionUsed = 0
                 val globalSnap = db.collection("mosques")
                     .whereIn("verificationStatus", listOf("VERIFIED", "PENDING"))
@@ -88,14 +92,42 @@ class MosqueRepository(
                     .await()
                 val list = globalSnap.toObjects(Mosque::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 list.forEach { collected[it.id] = it }
+            } else {
+                for (precision in precisionsToTry) {
+                    precisionUsed = precision
+                    val prefixes = GeohashUtil.boundsAndNeighbors(latitude, longitude, precision)
+                    val batchResults = fetchGeohashPrefixesConcurrently(prefixes, pageSize)
+                    batchResults.forEach { m -> collected[m.id] = m }
+                    if (collected.isNotEmpty()) break
+                }
+
+                if (allowAutoExpand && collected.isEmpty()) {
+                    precisionUsed = 0
+                    val globalSnap = db.collection("mosques")
+                        .whereIn("verificationStatus", listOf("VERIFIED", "PENDING"))
+                        .orderBy("lastScheduleUpdatedAt", Query.Direction.DESCENDING)
+                        .limit(pageSize)
+                        .get()
+                        .await()
+                    val list = globalSnap.toObjects(Mosque::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    list.forEach { collected[it.id] = it }
+                }
             }
 
-            val mosques = collected.values.sortedBy {
-                GeohashUtil.distanceKm(latitude, longitude, it.latitude, it.longitude)
-            }
+            val mosques = collected.values
+                .map { it.copy(isGooglePlaceResult = false) }
+                .filter { m ->
+                    precisionUsed == 0 ||
+                        GeohashUtil.distanceKm(latitude, longitude, m.latitude, m.longitude) <= (radiusKm * 2.2).coerceAtLeast(10.0)
+                }
+                .sortedBy {
+                    GeohashUtil.distanceKm(latitude, longitude, it.latitude, it.longitude)
+                }
+
             val now = System.currentTimeMillis()
             if (mosques.isNotEmpty()) {
                 dao.upsertMosques(mosques.map { it.toEntity(now) })
+                registerTransientMosques(mosques)
             }
 
             val schedulesMap = fetchAndCacheSchedulesForMosques(mosques.map { it.id })
@@ -115,6 +147,49 @@ class MosqueRepository(
         }
     }
 
+    private suspend fun fetchGeohashPrefixesConcurrently(
+        prefixes: List<String>,
+        pageSize: Long
+    ): List<Mosque> = coroutineScope {
+        val perPrefixLimit = (pageSize / 2).coerceAtLeast(12L)
+        var firstError: Exception? = null
+        var anySuccess = false
+
+        val results = prefixes.map { prefix ->
+            async {
+                try {
+                    val end = prefix + "\uf8ff"
+                    val snap = db.collection("mosques")
+                        .whereIn("verificationStatus", listOf("VERIFIED", "PENDING"))
+                        .orderBy("geohash")
+                        .startAt(prefix)
+                        .endAt(end)
+                        .limit(perPrefixLimit)
+                        .get()
+                        .await()
+                    snap.toObjects(Mosque::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    if (firstError == null) firstError = e
+                    null
+                }
+            }
+        }.awaitAll()
+
+        val merged = linkedMapOf<String, Mosque>()
+        results.forEach { list ->
+            if (list != null) {
+                anySuccess = true
+                list.forEach { merged[it.id] = it }
+            }
+        }
+        if (!anySuccess && firstError != null) {
+            throw firstError!!
+        }
+        merged.values.toList()
+    }
+
     suspend fun searchMosques(
         queryText: String,
         userLat: Double,
@@ -130,9 +205,11 @@ class MosqueRepository(
                 .get()
                 .await()
             val all = snap.toObjects(Mosque::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                .map { it.copy(isGooglePlaceResult = false) }
             val now = System.currentTimeMillis()
             if (all.isNotEmpty()) {
                 dao.upsertMosques(all.map { it.toEntity(now) })
+                registerTransientMosques(all)
             }
             val filtered = if (trimmed.isBlank()) {
                 all
@@ -166,40 +243,73 @@ class MosqueRepository(
                     m.name.lowercase().contains(trimmed) ||
                         m.city.lowercase().contains(trimmed) ||
                         m.locality.lowercase().contains(trimmed) ||
-                        m.country.lowercase().contains(trimmed)
+                        m.country.lowercase().contains(trimmed) ||
+                        m.address.lowercase().contains(trimmed)
                 }
             )
         }
     }
 
+    suspend fun loadCachedMosqueDetails(mosqueId: String): Pair<Mosque?, List<PrayerSchedule>> {
+        val transient = transientMosquesById[mosqueId]
+        if (transient != null && (transient.isGooglePlaceResult || mosqueId.startsWith("gplace_"))) {
+            return transient to emptyList()
+        }
+        val cachedMosque = dao.getCachedMosque(mosqueId)?.toDomain() ?: transient
+        val cachedSchedules = if (cachedMosque != null && !cachedMosque.isGooglePlaceResult) {
+            dao.getSchedulesForMosqueOnce(mosqueId).map { it.toDomain() }
+        } else {
+            emptyList()
+        }
+        return cachedMosque to cachedSchedules
+    }
+
     suspend fun loadMosqueDetails(mosqueId: String): Pair<Mosque?, List<PrayerSchedule>> {
+        val transient = transientMosquesById[mosqueId]
+        if (mosqueId.startsWith("gplace_") || transient?.isGooglePlaceResult == true) {
+            return transient to emptyList()
+        }
+
         return try {
-            val mosqueSnap = db.collection("mosques").document(mosqueId).get().await()
-            val mosque = mosqueSnap.toObject(Mosque::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+            val (mosque, schedules) = coroutineScope {
+                val mosqueDef = async {
+                    db.collection("mosques").document(mosqueId).get().await()
+                        .toObject(Mosque::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                val schedDef = async {
+                    db.collection("prayerSchedules")
+                        .whereEqualTo("mosqueId", mosqueId)
+                        .whereEqualTo("publicVisible", true)
+                        .get()
+                        .await()
+                        .toObjects(PrayerSchedule::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                }
+                mosqueDef.await() to schedDef.await()
+            }
             val now = System.currentTimeMillis()
             if (mosque != null) {
-                dao.upsertMosque(mosque.toEntity(now))
+                val domainMosque = mosque.copy(isGooglePlaceResult = false)
+                dao.upsertMosque(domainMosque.toEntity(now))
+                registerTransientMosques(listOf(domainMosque))
             }
-            val schedSnap = db.collection("prayerSchedules")
-                .whereEqualTo("mosqueId", mosqueId)
-                .whereEqualTo("publicVisible", true)
-                .get()
-                .await()
-            val schedules = schedSnap.toObjects(PrayerSchedule::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
             if (schedules.isNotEmpty()) {
                 dao.deleteSchedulesForMosque(mosqueId)
                 dao.upsertSchedules(schedules.map { it.toEntity(now) })
             }
-            val finalMosque = mosque ?: dao.getCachedMosque(mosqueId)?.toDomain()
-            val finalSchedules = if (schedules.isNotEmpty()) schedules else dao.getSchedulesForMosqueOnce(mosqueId).map { it.toDomain() }
+            val finalMosque = mosque?.copy(isGooglePlaceResult = false)
+                ?: dao.getCachedMosque(mosqueId)?.toDomain()
+                ?: transient
+            val finalSchedules = if (schedules.isNotEmpty()) {
+                schedules
+            } else {
+                dao.getSchedulesForMosqueOnce(mosqueId).map { it.toDomain() }
+            }
             finalMosque to finalSchedules
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.GET, "mosques/$mosqueId")
-            val cachedMosque = dao.getCachedMosque(mosqueId)?.toDomain()
-            val cachedSchedules = dao.getSchedulesForMosqueOnce(mosqueId).map { it.toDomain() }
-            cachedMosque to cachedSchedules
+            loadCachedMosqueDetails(mosqueId)
         }
     }
 
@@ -235,6 +345,7 @@ class MosqueRepository(
     }
 
     private suspend fun syncFavouriteRemote(mosqueId: String, remove: Boolean, notificationsEnabled: Boolean) {
+        if (mosqueId.startsWith("gplace_")) return
         val uid = Firebase.auth.currentUser?.uid ?: return
         val path = "userFavourites/$uid/mosques/$mosqueId"
         try {
@@ -311,6 +422,9 @@ class MosqueRepository(
         reportType: ReportType,
         description: String
     ): Result<Unit> {
+        if (mosque.isGooglePlaceResult) {
+            return Result.failure(IllegalStateException("Google Maps listings cannot be reported inside Masjid Times."))
+        }
         val reportId = "rep_${UUID.randomUUID().toString().replace("-", "").take(20)}"
         val path = "mosqueReports/$reportId"
         return try {
@@ -352,7 +466,7 @@ class MosqueRepository(
             val payload = mutableMapOf<String, Any?>(
                 "fcmToken" to fcmToken.take(512),
                 "userId" to Firebase.auth.currentUser?.uid,
-                "subscribedMosqueIds" to subscribedMosqueIds.take(50),
+                "subscribedMosqueIds" to subscribedMosqueIds.filterNot { it.startsWith("gplace_") }.take(50),
                 "nearbyAlertsEnabled" to nearbyAlertsEnabled,
                 "scheduleChangeAlerts" to scheduleChangeAlerts,
                 "jummahAlerts" to jummahAlerts,
@@ -369,32 +483,44 @@ class MosqueRepository(
 
     private suspend fun fetchAndCacheSchedulesForMosques(mosqueIds: List<String>): Map<String, List<PrayerSchedule>> {
         val result = mutableMapOf<String, MutableList<PrayerSchedule>>()
-        if (mosqueIds.isEmpty()) return result
+        val distinctIds = mosqueIds.distinct().filterNot { it.startsWith("gplace_") }
+        if (distinctIds.isEmpty()) return result
         val now = System.currentTimeMillis()
-        for (chunk in mosqueIds.chunked(10)) {
-            try {
-                val snap = db.collection("prayerSchedules")
-                    .whereIn("mosqueId", chunk)
-                    .whereEqualTo("publicVisible", true)
-                    .get()
-                    .await()
-                val schedules = snap.toObjects(PrayerSchedule::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
-                if (schedules.isNotEmpty()) {
-                    dao.upsertSchedules(schedules.map { it.toEntity(now) })
+
+        val chunkedSchedules = coroutineScope {
+            distinctIds.chunked(10).map { chunk ->
+                async {
+                    try {
+                        val snap = db.collection("prayerSchedules")
+                            .whereIn("mosqueId", chunk)
+                            .whereEqualTo("publicVisible", true)
+                            .get()
+                            .await()
+                        snap.toObjects(PrayerSchedule::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        handleFirestoreError(e, OperationType.LIST, "prayerSchedules")
+                        emptyList()
+                    }
                 }
-                schedules.forEach { s ->
-                    result.getOrPut(s.mosqueId) { mutableListOf() }.add(s)
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                handleFirestoreError(e, OperationType.LIST, "prayerSchedules")
+            }.awaitAll().flatten()
+        }
+
+        if (chunkedSchedules.isNotEmpty()) {
+            dao.upsertSchedules(chunkedSchedules.map { it.toEntity(now) })
+            chunkedSchedules.forEach { s ->
+                result.getOrPut(s.mosqueId) { mutableListOf() }.add(s)
             }
         }
-        for (id in mosqueIds) {
-            if (!result.containsKey(id)) {
-                val cached = dao.getSchedulesForMosqueOnce(id).map { it.toDomain() }
-                if (cached.isNotEmpty()) result[id] = cached.toMutableList()
+
+        val missingIds = distinctIds.filter { !result.containsKey(it) }
+        if (missingIds.isNotEmpty()) {
+            missingIds.chunked(200).forEach { idBatch ->
+                val cachedList = dao.getSchedulesForMosquesOnce(idBatch).map { it.toDomain() }
+                cachedList.forEach { s ->
+                    result.getOrPut(s.mosqueId) { mutableListOf() }.add(s)
+                }
             }
         }
         return result
@@ -406,6 +532,7 @@ class MosqueRepository(
             .map { it.toDomain() }
             .filter { it.verificationStatus == "VERIFIED" || it.verificationStatus == "PENDING" }
             .sortedBy { GeohashUtil.distanceKm(latitude, longitude, it.latitude, it.longitude) }
+        registerTransientMosques(cachedMosques)
         val allSchedules = dao.getAllCachedSchedulesOnce().map { it.toDomain() }
         val scheduleMap = allSchedules.groupBy { it.mosqueId }
         val newest = cachedEntities.maxOfOrNull { it.cachedAtMillis } ?: 0L
@@ -414,8 +541,15 @@ class MosqueRepository(
             schedulesByMosqueId = scheduleMap,
             isFromCache = true,
             lastSyncedMillis = newest,
-            precisionUsed = 0,
-            canExpandFurther = false
+            precisionUsed = 5,
+            canExpandFurther = true
         )
+    }
+
+    private fun precisionForRadiusKm(radiusKm: Double): Int = when {
+        radiusKm <= 8.0 -> 5
+        radiusKm <= 25.0 -> 4
+        radiusKm <= 60.0 -> 3
+        else -> 2
     }
 }

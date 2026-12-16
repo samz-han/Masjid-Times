@@ -93,6 +93,7 @@ service cloud.firestore {
              (!('additionalInfo' in data) || (data.additionalInfo is string && data.additionalInfo.size() <= 1000)) &&
              (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 300)) &&
              (!('verifiedByUid' in data) || (data.verifiedByUid is string && data.verifiedByUid.size() <= 128)) &&
+             (!('googlePlaceId' in data) || (data.googlePlaceId is string && data.googlePlaceId.size() <= 128)) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time &&
              data.lastScheduleUpdatedAt is timestamp && data.lastScheduleUpdatedAt <= request.time;
@@ -274,7 +275,7 @@ service cloud.firestore {
                        !('verifiedByUid' in incoming()) &&
                        !('rejectionReason' in incoming()) &&
                        incoming().keys().hasAll(['name', 'country', 'countryCode', 'province', 'city', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'verificationStatus', 'ownerUid', 'adminUids', 'timezone', 'createdAt', 'updatedAt', 'lastScheduleUpdatedAt']) &&
-                       incoming().keys().hasOnly(['name', 'country', 'countryCode', 'province', 'city', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'publicContactNumber', 'imageUrl', 'additionalInfo', 'verificationStatus', 'rejectionReason', 'verifiedByUid', 'ownerUid', 'adminUids', 'timezone', 'createdAt', 'updatedAt', 'lastScheduleUpdatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'country', 'countryCode', 'province', 'city', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'publicContactNumber', 'imageUrl', 'additionalInfo', 'verificationStatus', 'rejectionReason', 'verifiedByUid', 'ownerUid', 'adminUids', 'timezone', 'googlePlaceId', 'createdAt', 'updatedAt', 'lastScheduleUpdatedAt']) &&
                        isValidMosque(incoming());
 
       allow update: if isSignedIn() && isValidId(mosqueId) && isValidMosque(incoming()) && (
@@ -282,7 +283,7 @@ service cloud.firestore {
           isSuperAdmin() &&
           incoming().ownerUid == existing().ownerUid &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'country', 'countryCode', 'province', 'city', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'publicContactNumber', 'imageUrl', 'additionalInfo', 'verificationStatus', 'rejectionReason', 'verifiedByUid', 'adminUids', 'timezone', 'updatedAt', 'lastScheduleUpdatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'country', 'countryCode', 'province', 'city', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'publicContactNumber', 'imageUrl', 'additionalInfo', 'verificationStatus', 'rejectionReason', 'verifiedByUid', 'adminUids', 'timezone', 'googlePlaceId', 'updatedAt', 'lastScheduleUpdatedAt'])
         ) || (
           (existing().ownerUid == request.auth.uid || request.auth.uid in existing().adminUids) &&
           existing().verificationStatus in ['PENDING', 'VERIFIED'] &&
@@ -290,7 +291,7 @@ service cloud.firestore {
           incoming().verificationStatus == existing().verificationStatus &&
           incoming().adminUids == existing().adminUids &&
           incoming().createdAt == existing().createdAt &&
-          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'country', 'countryCode', 'province', 'city', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'publicContactNumber', 'imageUrl', 'additionalInfo', 'timezone', 'updatedAt', 'lastScheduleUpdatedAt'])
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'country', 'countryCode', 'province', 'city', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'publicContactNumber', 'imageUrl', 'additionalInfo', 'timezone', 'googlePlaceId', 'updatedAt', 'lastScheduleUpdatedAt'])
         )
       );
 

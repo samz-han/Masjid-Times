@@ -28,11 +28,14 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.AddBusiness
 import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.Flag
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WbSunny
@@ -41,6 +44,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -88,6 +92,7 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.UnverifiedAmber
 import com.example.ui.theme.UnverifiedBgLight
 import com.example.ui.viewmodel.MosqueDetailUiState
+import com.example.util.MapDirectionsHelper
 import com.example.util.MosqueTimeUtils
 import java.util.Locale
 
@@ -100,7 +105,8 @@ fun MosqueDetailScreen(
     onToggleFavourite: () -> Unit,
     onViewOnMap: (String) -> Unit,
     onSubmitReport: (ReportType, String) -> Unit,
-    onClearReportMessage: () -> Unit
+    onClearReportMessage: () -> Unit,
+    onOpenRegisterMosque: () -> Unit = {}
 ) {
     BackHandler { onBack() }
     val strings = LocalAppStrings.current
@@ -138,17 +144,40 @@ fun MosqueDetailScreen(
                     }
                 },
                 actions = {
-                    IconButton(
-                        onClick = onToggleFavourite,
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .testTag("detail_fav_button")
-                    ) {
-                        Icon(
-                            imageVector = if (uiState.isFavourite) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                            contentDescription = if (uiState.isFavourite) strings.removeFromFavourites else strings.addToFavourites,
-                            tint = if (uiState.isFavourite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface
-                        )
+                    val mosque = uiState.mosque
+                    if (mosque != null && mosque.isGooglePlaceResult) {
+                        IconButton(
+                            onClick = {
+                                MapDirectionsHelper.openDirections(
+                                    context = context,
+                                    latitude = mosque.latitude,
+                                    longitude = mosque.longitude,
+                                    label = mosque.name
+                                )
+                            },
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("detail_top_directions_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Directions,
+                                contentDescription = strings.getDirections,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else {
+                        IconButton(
+                            onClick = onToggleFavourite,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("detail_fav_button")
+                        ) {
+                            Icon(
+                                imageVector = if (uiState.isFavourite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                contentDescription = if (uiState.isFavourite) strings.removeFromFavourites else strings.addToFavourites,
+                                tint = if (uiState.isFavourite) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
                     }
                 }
             )
@@ -185,11 +214,17 @@ fun MosqueDetailScreen(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        OfflineCacheBanner(
-                            isOnline = isOnline,
-                            isFromCache = !isOnline,
-                            lastSyncedMillis = mosque.lastScheduleUpdatedAtMillis
-                        )
+                        if (uiState.isRefreshing) {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        }
+
+                        if (!mosque.isGooglePlaceResult) {
+                            OfflineCacheBanner(
+                                isOnline = isOnline,
+                                isFromCache = !isOnline,
+                                lastSyncedMillis = mosque.lastScheduleUpdatedAtMillis
+                            )
+                        }
 
                         if (!mosque.imageUrl.isNullOrBlank()) {
                             AsyncImage(
@@ -213,7 +248,33 @@ fun MosqueDetailScreen(
                             )
                         }
 
-                        if (mosque.statusEnum != VerificationStatus.VERIFIED) {
+                        if (mosque.isGooglePlaceResult) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("google_maps_place_banner")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Filled.Map,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                    Text(
+                                        text = strings.googleMapsPlaceBanner,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        } else if (mosque.statusEnum != VerificationStatus.VERIFIED) {
                             Surface(
                                 color = UnverifiedBgLight,
                                 shape = RoundedCornerShape(12.dp),
@@ -248,7 +309,10 @@ fun MosqueDetailScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    VerificationBadge(status = mosque.statusEnum)
+                                    VerificationBadge(
+                                        status = mosque.statusEnum,
+                                        isGooglePlace = mosque.isGooglePlaceResult
+                                    )
                                     if (uiState.distanceKm != null) {
                                         Text(
                                             text = String.format(Locale.US, strings.distanceAwayFormat, uiState.distanceKm),
@@ -258,21 +322,30 @@ fun MosqueDetailScreen(
                                     }
                                 }
                                 Text(mosque.name, style = MaterialTheme.typography.headlineSmall)
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
-                                    Icon(Icons.Filled.LocationOn, contentDescription = null, modifier = Modifier.padding(top = 2.dp).size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                                    Text(
-                                        text = listOf(mosque.address, mosque.locality, mosque.city, mosque.province, mosque.country)
-                                            .filter { it.isNotBlank() }
-                                            .joinToString(", "),
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
+                                val fullAddress = if (mosque.isGooglePlaceResult && mosque.address.isNotBlank()) {
+                                    mosque.address
+                                } else {
+                                    listOf(mosque.address, mosque.locality, mosque.city, mosque.province, mosque.country)
+                                        .filter { it.isNotBlank() }
+                                        .joinToString(", ")
                                 }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Icon(Icons.Filled.Person, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
-                                    Text(
-                                        text = "${strings.imamNameLabel}: ${mosque.imamName}",
-                                        style = MaterialTheme.typography.bodyMedium
-                                    )
+                                if (fullAddress.isNotBlank()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.Top) {
+                                        Icon(Icons.Filled.LocationOn, contentDescription = null, modifier = Modifier.padding(top = 2.dp).size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                        Text(
+                                            text = fullAddress,
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    }
+                                }
+                                if (mosque.imamName.isNotBlank()) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(Icons.Filled.Person, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                        Text(
+                                            text = "${strings.imamNameLabel}: ${mosque.imamName}",
+                                            style = MaterialTheme.typography.bodyMedium
+                                        )
+                                    }
                                 }
                                 if (!mosque.publicContactNumber.isNullOrBlank()) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -280,11 +353,13 @@ fun MosqueDetailScreen(
                                         Text(mosque.publicContactNumber, style = MaterialTheme.typography.bodyMedium)
                                     }
                                 }
-                                Text(
-                                    text = "${strings.mosqueTimezoneLabel}: ${mosque.timezone}  •  ${strings.lastUpdatedLabel}: ${MosqueTimeUtils.formatTimestamp(mosque.lastScheduleUpdatedAtMillis)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                if (!mosque.isGooglePlaceResult) {
+                                    Text(
+                                        text = "${strings.mosqueTimezoneLabel}: ${mosque.timezone}  •  ${strings.lastUpdatedLabel}: ${MosqueTimeUtils.formatTimestamp(mosque.lastScheduleUpdatedAtMillis)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
 
@@ -501,16 +576,66 @@ fun MosqueDetailScreen(
                                     }
                                 }
                             }
+                        } else {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)),
+                                shape = RoundedCornerShape(18.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("schedule_unavailable_card")
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Schedule,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = strings.scheduleUnavailableTitle,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    Text(
+                                        text = strings.scheduleUnavailableBody,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    MasjidSecondaryButton(
+                                        text = strings.suggestAMosqueCta,
+                                        icon = Icons.Filled.AddBusiness,
+                                        tonal = true,
+                                        onClick = onOpenRegisterMosque,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("detail_suggest_mosque_button")
+                                    )
+                                }
+                            }
                         }
 
-                        // Responsive Action Buttons: stacked <360dp, paired >=360dp
+                        // Responsive Action Buttons: Get Directions + View on Map
                         ResponsivePairLayout(
                             first = { m ->
                                 MasjidPrimaryButton(
-                                    text = if (uiState.isFavourite) strings.removeFromFavourites else strings.addToFavourites,
-                                    icon = if (uiState.isFavourite) Icons.Filled.Star else Icons.Outlined.StarBorder,
-                                    onClick = onToggleFavourite,
-                                    modifier = m.testTag("detail_toggle_fav_action")
+                                    text = strings.getDirections,
+                                    icon = Icons.Filled.Directions,
+                                    onClick = {
+                                        MapDirectionsHelper.openDirections(
+                                            context = context,
+                                            latitude = mosque.latitude,
+                                            longitude = mosque.longitude,
+                                            label = mosque.name
+                                        )
+                                    },
+                                    modifier = m.testTag("detail_directions_button")
                                 )
                             },
                             second = { m ->
@@ -523,38 +648,50 @@ fun MosqueDetailScreen(
                             }
                         )
 
-                        if (!mosque.publicContactNumber.isNullOrBlank()) {
-                            ResponsivePairLayout(
-                                first = { m ->
-                                    MasjidSecondaryButton(
-                                        text = strings.contactMosque,
-                                        icon = Icons.Filled.Call,
-                                        tonal = true,
-                                        onClick = {
-                                            val dial = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${mosque.publicContactNumber}"))
-                                            context.startActivity(dial)
-                                        },
-                                        modifier = m.testTag("detail_contact_button")
-                                    )
-                                },
-                                second = { m ->
-                                    MasjidSecondaryButton(
-                                        text = strings.reportIncorrectInfo,
-                                        icon = Icons.Filled.Flag,
-                                        onClick = { showReportDialog = true },
-                                        modifier = m.testTag("detail_report_button")
-                                    )
-                                }
-                            )
-                        } else {
+                        if (!mosque.isGooglePlaceResult) {
                             MasjidSecondaryButton(
-                                text = strings.reportIncorrectInfo,
-                                icon = Icons.Filled.Flag,
-                                onClick = { showReportDialog = true },
+                                text = if (uiState.isFavourite) strings.removeFromFavourites else strings.addToFavourites,
+                                icon = if (uiState.isFavourite) Icons.Filled.Star else Icons.Outlined.StarBorder,
+                                tonal = true,
+                                onClick = onToggleFavourite,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .testTag("detail_report_button")
+                                    .testTag("detail_toggle_fav_action")
                             )
+
+                            if (!mosque.publicContactNumber.isNullOrBlank()) {
+                                ResponsivePairLayout(
+                                    first = { m ->
+                                        MasjidSecondaryButton(
+                                            text = strings.contactMosque,
+                                            icon = Icons.Filled.Call,
+                                            tonal = true,
+                                            onClick = {
+                                                val dial = Intent(Intent.ACTION_DIAL, Uri.parse("tel:${mosque.publicContactNumber}"))
+                                                context.startActivity(dial)
+                                            },
+                                            modifier = m.testTag("detail_contact_button")
+                                        )
+                                    },
+                                    second = { m ->
+                                        MasjidSecondaryButton(
+                                            text = strings.reportIncorrectInfo,
+                                            icon = Icons.Filled.Flag,
+                                            onClick = { showReportDialog = true },
+                                            modifier = m.testTag("detail_report_button")
+                                        )
+                                    }
+                                )
+                            } else {
+                                MasjidSecondaryButton(
+                                    text = strings.reportIncorrectInfo,
+                                    icon = Icons.Filled.Flag,
+                                    onClick = { showReportDialog = true },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("detail_report_button")
+                                )
+                            }
                         }
 
                         Spacer(Modifier.height(16.dp))
