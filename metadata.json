@@ -1,0 +1,6 @@
+{
+  "name": "Masjid Times",
+  "description": "Find nearby mosques, view verified Azan and Jamaat schedules, manage mosque prayer timetables, and set prayer reminders in Urdu and English.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

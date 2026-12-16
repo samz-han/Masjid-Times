@@ -1,0 +1,29 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "mosques",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "verificationStatus", "order": "ASCENDING" },
+        { "fieldPath": "geohash", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "mosques",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "verificationStatus", "order": "ASCENDING" },
+        { "fieldPath": "lastScheduleUpdatedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "prayerSchedules",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "mosqueId", "order": "ASCENDING" },
+        { "fieldPath": "publicVisible", "order": "ASCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

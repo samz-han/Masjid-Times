@@ -1,0 +1,255 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated Imam, Mosque Administrator, or Super-Admin profile",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID" },
+        "displayName": { "type": "string", "description": "User display name" },
+        "email": { "type": "string", "description": "Verified email address" },
+        "phoneNumber": { "type": "string", "description": "Private contact phone number" },
+        "role": { "type": "string", "enum": ["VISITOR", "IMAM", "MOSQUE_ADMIN", "SUPER_ADMIN"] },
+        "preferredLanguage": { "type": "string", "enum": ["ur", "en"] },
+        "accountStatus": { "type": "string", "enum": ["ACTIVE", "SUSPENDED"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp" }
+      },
+      "required": ["uid", "displayName", "role", "preferredLanguage", "accountStatus", "createdAt", "updatedAt"]
+    },
+    "SuperAdmin": {
+      "title": "SuperAdmin",
+      "description": "Trusted server-validated super-admin registry entry",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string" },
+        "grantedByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedByUid", "createdAt"]
+    },
+    "Mosque": {
+      "title": "Mosque",
+      "description": "Registered mosque record with geospatial coordinates and verification state",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "country": { "type": "string" },
+        "countryCode": { "type": "string" },
+        "province": { "type": "string" },
+        "city": { "type": "string" },
+        "locality": { "type": "string" },
+        "address": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "geohash": { "type": "string" },
+        "imamName": { "type": "string" },
+        "publicContactNumber": { "type": "string" },
+        "imageUrl": { "type": "string" },
+        "additionalInfo": { "type": "string" },
+        "verificationStatus": { "type": "string", "enum": ["PENDING", "VERIFIED", "REJECTED", "SUSPENDED"] },
+        "rejectionReason": { "type": "string" },
+        "verifiedByUid": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "adminUids": { "type": "array" },
+        "timezone": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "lastScheduleUpdatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "country", "countryCode", "province", "city", "locality", "address", "latitude", "longitude", "geohash", "imamName", "verificationStatus", "ownerUid", "adminUids", "timezone", "createdAt", "updatedAt", "lastScheduleUpdatedAt"]
+    },
+    "MosqueSuggestion": {
+      "title": "MosqueSuggestion",
+      "description": "Public visitor mosque suggestion submitted without login",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "country": { "type": "string" },
+        "countryCode": { "type": "string" },
+        "province": { "type": "string" },
+        "city": { "type": "string" },
+        "locality": { "type": "string" },
+        "address": { "type": "string" },
+        "latitude": { "type": "number" },
+        "longitude": { "type": "number" },
+        "geohash": { "type": "string" },
+        "imamName": { "type": "string" },
+        "publicContactNumber": { "type": "string" },
+        "additionalInfo": { "type": "string" },
+        "timezone": { "type": "string" },
+        "status": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "submittedByUid": { "type": "string" },
+        "reviewedByUid": { "type": "string" },
+        "reviewNotes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "country", "city", "address", "latitude", "longitude", "geohash", "status", "createdAt"]
+    },
+    "MosqueAdministrator": {
+      "title": "MosqueAdministrator",
+      "description": "Authorized mosque administrator assignment managed by super-admins",
+      "type": "object",
+      "properties": {
+        "mosqueId": { "type": "string" },
+        "mosqueName": { "type": "string" },
+        "mosqueOwnerUid": { "type": "string" },
+        "userUid": { "type": "string" },
+        "userDisplayName": { "type": "string" },
+        "assignedByUid": { "type": "string" },
+        "permissions": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["mosqueId", "mosqueName", "mosqueOwnerUid", "userUid", "userDisplayName", "assignedByUid", "permissions", "createdAt"]
+    },
+    "PrayerSchedule": {
+      "title": "PrayerSchedule",
+      "description": "Authoritative mosque prayer timetable for daily, monthly, seasonal, Jummah and Eid",
+      "type": "object",
+      "properties": {
+        "mosqueId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "adminUids": { "type": "array" },
+        "publicVisible": { "type": "boolean" },
+        "scheduleType": { "type": "string", "enum": ["DAILY", "MONTHLY", "SEASONAL", "CUSTOM_RANGE"] },
+        "label": { "type": "string" },
+        "effectiveStartDate": { "type": "string" },
+        "effectiveEndDate": { "type": "string" },
+        "timezone": { "type": "string" },
+        "dailyPrayerTimes": { "type": "object" },
+        "monthlyOverrides": { "type": "object" },
+        "sunriseTime": { "type": "string" },
+        "jummahSessions": { "type": "array" },
+        "eidSessions": { "type": "array" },
+        "createdByUid": { "type": "string" },
+        "version": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["mosqueId", "ownerUid", "adminUids", "publicVisible", "scheduleType", "label", "effectiveStartDate", "effectiveEndDate", "timezone", "dailyPrayerTimes", "sunriseTime", "jummahSessions", "eidSessions", "createdByUid", "version", "createdAt", "updatedAt"]
+    },
+    "ScheduleHistory": {
+      "title": "ScheduleHistory",
+      "description": "Immutable history log of prayer schedule updates",
+      "type": "object",
+      "properties": {
+        "mosqueId": { "type": "string" },
+        "scheduleId": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "adminUids": { "type": "array" },
+        "previousSummary": { "type": "string" },
+        "newSummary": { "type": "string" },
+        "updatedByUid": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["mosqueId", "scheduleId", "ownerUid", "adminUids", "previousSummary", "newSummary", "updatedByUid", "updatedAt"]
+    },
+    "MosqueReport": {
+      "title": "MosqueReport",
+      "description": "User report regarding incorrect prayer times, location, or fake/duplicate mosques",
+      "type": "object",
+      "properties": {
+        "mosqueId": { "type": "string" },
+        "mosqueName": { "type": "string" },
+        "mosqueOwnerUid": { "type": "string" },
+        "reportType": { "type": "string", "enum": ["INCORRECT_TIME", "INCORRECT_LOCATION", "INCORRECT_CONTACT", "DUPLICATE", "FAKE", "OTHER"] },
+        "description": { "type": "string" },
+        "reporterUid": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "RESOLVED", "REJECTED"] },
+        "reviewedByUid": { "type": "string" },
+        "resolution": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["mosqueId", "mosqueName", "mosqueOwnerUid", "reportType", "description", "status", "createdAt"]
+    },
+    "UserFavourite": {
+      "title": "UserFavourite",
+      "description": "Favourite mosque reference synced for signed-in users",
+      "type": "object",
+      "properties": {
+        "mosqueId": { "type": "string" },
+        "notificationsEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["mosqueId", "notificationsEnabled", "createdAt"]
+    },
+    "NotificationToken": {
+      "title": "NotificationToken",
+      "description": "Opted-in FCM device token registration",
+      "type": "object",
+      "properties": {
+        "fcmToken": { "type": "string" },
+        "userId": { "type": "string" },
+        "subscribedMosqueIds": { "type": "array" },
+        "nearbyAlertsEnabled": { "type": "boolean" },
+        "scheduleChangeAlerts": { "type": "boolean" },
+        "jummahAlerts": { "type": "boolean" },
+        "geohashPrefix": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fcmToken", "subscribedMosqueIds", "nearbyAlertsEnabled", "scheduleChangeAlerts", "jummahAlerts", "geohashPrefix", "updatedAt"]
+    },
+    "AdminAuditLog": {
+      "title": "AdminAuditLog",
+      "description": "Immutable super-admin audit log",
+      "type": "object",
+      "properties": {
+        "action": { "type": "string" },
+        "targetType": { "type": "string" },
+        "targetId": { "type": "string" },
+        "actorUid": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "details": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["action", "targetType", "targetId", "actorUid", "actorEmail", "details", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "Authenticated user profiles and private contact numbers"
+    },
+    "/superAdmins/{uid}": {
+      "schema": { "$ref": "#/entities/SuperAdmin" },
+      "description": "Trusted super-admin registry"
+    },
+    "/mosques/{mosqueId}": {
+      "schema": { "$ref": "#/entities/Mosque" },
+      "description": "Registered mosques worldwide"
+    },
+    "/mosqueSuggestions/{suggestionId}": {
+      "schema": { "$ref": "#/entities/MosqueSuggestion" },
+      "description": "Public visitor mosque suggestions"
+    },
+    "/mosqueAdministrators/{assignmentId}": {
+      "schema": { "$ref": "#/entities/MosqueAdministrator" },
+      "description": "Authorized mosque administrator assignments"
+    },
+    "/prayerSchedules/{scheduleId}": {
+      "schema": { "$ref": "#/entities/PrayerSchedule" },
+      "description": "Mosque prayer schedules"
+    },
+    "/scheduleHistory/{historyId}": {
+      "schema": { "$ref": "#/entities/ScheduleHistory" },
+      "description": "Prayer schedule modification history"
+    },
+    "/mosqueReports/{reportId}": {
+      "schema": { "$ref": "#/entities/MosqueReport" },
+      "description": "Incorrect mosque info and abuse reports"
+    },
+    "/userFavourites/{userId}/mosques/{mosqueId}": {
+      "schema": { "$ref": "#/entities/UserFavourite" },
+      "description": "User favourite mosque subscriptions"
+    },
+    "/notificationTokens/{tokenId}": {
+      "schema": { "$ref": "#/entities/NotificationToken" },
+      "description": "FCM notification tokens for opted-in devices"
+    },
+    "/adminAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminAuditLog" },
+      "description": "Audit log of super-admin actions"
+    }
+  }
+}

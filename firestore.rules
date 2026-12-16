@@ -1,0 +1,467 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- HELPER PRIMITIVES ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isBootstrappedSuperAdmin() {
+      return isSignedIn() &&
+             ('email' in request.auth.token) &&
+             ('email_verified' in request.auth.token) &&
+             request.auth.token.email == 'ssmkhan03@gmail.com' &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedSuperAdmin() ||
+             (isSignedIn() && exists(/databases/$(database)/documents/superAdmins/$(request.auth.uid)));
+    }
+
+    function isMosqueOwner(mosqueId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/mosques/$(mosqueId)) &&
+             get(/databases/$(database)/documents/mosques/$(mosqueId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isMosqueOwnerOrAdmin(mosqueId) {
+      return isSignedIn() &&
+             exists(/databases/$(database)/documents/mosques/$(mosqueId)) &&
+             (
+               get(/databases/$(database)/documents/mosques/$(mosqueId)).data.ownerUid == request.auth.uid ||
+               request.auth.uid in get(/databases/$(database)/documents/mosques/$(mosqueId)).data.adminUids
+             );
+    }
+
+    // --- VALIDATION HELPERS ---
+    function isValidUser(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             data.role in ['VISITOR', 'IMAM', 'MOSQUE_ADMIN', 'SUPER_ADMIN'] &&
+             data.preferredLanguage in ['ur', 'en'] &&
+             data.accountStatus in ['ACTIVE', 'SUSPENDED'] &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 150)) &&
+             (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 30)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSuperAdmin(data) {
+      return data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 150 &&
+             data.grantedByUid is string && data.grantedByUid.size() >= 1 && data.grantedByUid.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidMosque(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 140 &&
+             data.country is string && data.country.size() >= 2 && data.country.size() <= 80 &&
+             data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 4 &&
+             data.province is string && data.province.size() <= 80 &&
+             data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+             data.locality is string && data.locality.size() <= 100 &&
+             data.address is string && data.address.size() >= 3 && data.address.size() <= 300 &&
+             data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0 &&
+             data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0 &&
+             data.geohash is string && data.geohash.size() >= 1 && data.geohash.size() <= 12 &&
+             data.imamName is string && data.imamName.size() >= 1 && data.imamName.size() <= 100 &&
+             data.verificationStatus in ['PENDING', 'VERIFIED', 'REJECTED', 'SUSPENDED'] &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.adminUids is list && data.adminUids.size() <= 20 &&
+             (data.adminUids.size() == 0 || data.adminUids[0] is string) &&
+             data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 64 &&
+             (!('publicContactNumber' in data) || (data.publicContactNumber is string && data.publicContactNumber.size() <= 30)) &&
+             (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 500)) &&
+             (!('additionalInfo' in data) || (data.additionalInfo is string && data.additionalInfo.size() <= 1000)) &&
+             (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 300)) &&
+             (!('verifiedByUid' in data) || (data.verifiedByUid is string && data.verifiedByUid.size() <= 128)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time &&
+             data.lastScheduleUpdatedAt is timestamp && data.lastScheduleUpdatedAt <= request.time;
+    }
+
+    function isValidMosqueSuggestion(data) {
+      return data.name is string && data.name.size() >= 2 && data.name.size() <= 140 &&
+             data.country is string && data.country.size() >= 2 && data.country.size() <= 80 &&
+             (!('countryCode' in data) || (data.countryCode is string && data.countryCode.size() <= 4)) &&
+             (!('province' in data) || (data.province is string && data.province.size() <= 80)) &&
+             data.city is string && data.city.size() >= 1 && data.city.size() <= 80 &&
+             (!('locality' in data) || (data.locality is string && data.locality.size() <= 100)) &&
+             data.address is string && data.address.size() >= 3 && data.address.size() <= 300 &&
+             data.latitude is number && data.latitude >= -90.0 && data.latitude <= 90.0 &&
+             data.longitude is number && data.longitude >= -180.0 && data.longitude <= 180.0 &&
+             data.geohash is string && data.geohash.size() >= 1 && data.geohash.size() <= 12 &&
+             (!('imamName' in data) || (data.imamName is string && data.imamName.size() <= 100)) &&
+             (!('publicContactNumber' in data) || (data.publicContactNumber is string && data.publicContactNumber.size() <= 30)) &&
+             (!('additionalInfo' in data) || (data.additionalInfo is string && data.additionalInfo.size() <= 1000)) &&
+             (!('timezone' in data) || (data.timezone is string && data.timezone.size() <= 64)) &&
+             data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+             (!('submittedByUid' in data) || (data.submittedByUid is string && data.submittedByUid.size() <= 128)) &&
+             (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128)) &&
+             (!('reviewNotes' in data) || (data.reviewNotes is string && data.reviewNotes.size() <= 300)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidMosqueAdmin(data) {
+      return data.mosqueId is string && data.mosqueId.size() >= 1 && data.mosqueId.size() <= 128 &&
+             data.mosqueName is string && data.mosqueName.size() >= 1 && data.mosqueName.size() <= 140 &&
+             data.mosqueOwnerUid is string && data.mosqueOwnerUid.size() >= 1 && data.mosqueOwnerUid.size() <= 128 &&
+             data.userUid is string && data.userUid.size() >= 1 && data.userUid.size() <= 128 &&
+             data.userDisplayName is string && data.userDisplayName.size() >= 1 && data.userDisplayName.size() <= 100 &&
+             data.assignedByUid is string && data.assignedByUid.size() >= 1 && data.assignedByUid.size() <= 128 &&
+             data.permissions is list && data.permissions.size() >= 1 && data.permissions.size() <= 10 &&
+             data.permissions[0] is string &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidPrayerSchedule(data) {
+      return data.mosqueId is string && data.mosqueId.size() >= 1 && data.mosqueId.size() <= 128 &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.adminUids is list && data.adminUids.size() <= 20 &&
+             (data.adminUids.size() == 0 || data.adminUids[0] is string) &&
+             data.publicVisible is bool &&
+             data.scheduleType in ['DAILY', 'MONTHLY', 'SEASONAL', 'CUSTOM_RANGE'] &&
+             data.label is string && data.label.size() >= 1 && data.label.size() <= 100 &&
+             data.effectiveStartDate is string && data.effectiveStartDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             data.effectiveEndDate is string && data.effectiveEndDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+             data.timezone is string && data.timezone.size() >= 2 && data.timezone.size() <= 64 &&
+             data.dailyPrayerTimes is map &&
+             data.dailyPrayerTimes.keys().hasAll(['fajr', 'dhuhr', 'asr', 'maghrib', 'isha']) &&
+             (!('monthlyOverrides' in data) || (data.monthlyOverrides is map && data.monthlyOverrides.size() <= 31)) &&
+             data.sunriseTime is string && data.sunriseTime.size() <= 10 &&
+             data.jummahSessions is list && data.jummahSessions.size() <= 10 &&
+             data.eidSessions is list && data.eidSessions.size() <= 10 &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.version is int && data.version >= 1 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidScheduleHistory(data) {
+      return data.mosqueId is string && data.mosqueId.size() >= 1 && data.mosqueId.size() <= 128 &&
+             data.scheduleId is string && data.scheduleId.size() >= 1 && data.scheduleId.size() <= 128 &&
+             data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+             data.adminUids is list && data.adminUids.size() <= 20 &&
+             data.previousSummary is string && data.previousSummary.size() <= 2000 &&
+             data.newSummary is string && data.newSummary.size() >= 1 && data.newSummary.size() <= 2000 &&
+             data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMosqueReport(data) {
+      return data.mosqueId is string && data.mosqueId.size() >= 1 && data.mosqueId.size() <= 128 &&
+             data.mosqueName is string && data.mosqueName.size() >= 1 && data.mosqueName.size() <= 140 &&
+             data.mosqueOwnerUid is string && data.mosqueOwnerUid.size() >= 1 && data.mosqueOwnerUid.size() <= 128 &&
+             data.reportType in ['INCORRECT_TIME', 'INCORRECT_LOCATION', 'INCORRECT_CONTACT', 'DUPLICATE', 'FAKE', 'OTHER'] &&
+             data.description is string && data.description.size() >= 3 && data.description.size() <= 1000 &&
+             (!('reporterUid' in data) || (data.reporterUid is string && data.reporterUid.size() <= 128)) &&
+             data.status in ['OPEN', 'RESOLVED', 'REJECTED'] &&
+             (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128)) &&
+             (!('resolution' in data) || (data.resolution is string && data.resolution.size() <= 500)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidFavourite(data) {
+      return data.mosqueId is string && data.mosqueId.size() >= 1 && data.mosqueId.size() <= 128 &&
+             data.notificationsEnabled is bool &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidNotificationToken(data) {
+      return data.fcmToken is string && data.fcmToken.size() >= 10 && data.fcmToken.size() <= 512 &&
+             (!('userId' in data) || (data.userId is string && data.userId.size() <= 128)) &&
+             data.subscribedMosqueIds is list && data.subscribedMosqueIds.size() <= 50 &&
+             data.nearbyAlertsEnabled is bool &&
+             data.scheduleChangeAlerts is bool &&
+             data.jummahAlerts is bool &&
+             data.geohashPrefix is string && data.geohashPrefix.size() <= 12 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAuditLog(data) {
+      return data.action is string && data.action.size() >= 2 && data.action.size() <= 80 &&
+             data.targetType is string && data.targetType.size() >= 2 && data.targetType.size() <= 50 &&
+             data.targetId is string && data.targetId.size() >= 1 && data.targetId.size() <= 128 &&
+             data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+             data.actorEmail is string && data.actorEmail.size() <= 150 &&
+             data.details is string && data.details.size() <= 1000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // --- COLLECTION RULES ---
+
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isSuperAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isBootstrappedSuperAdmin());
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().uid == request.auth.uid &&
+                       incoming().role == 'IMAM' &&
+                       incoming().accountStatus == 'ACTIVE' &&
+                       incoming().keys().hasAll(['uid', 'displayName', 'role', 'preferredLanguage', 'accountStatus', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['uid', 'displayName', 'email', 'phoneNumber', 'role', 'preferredLanguage', 'accountStatus', 'createdAt', 'updatedAt']) &&
+                       isValidUser(incoming());
+
+      allow update: if isSignedIn() && isValidId(userId) && isValidUser(incoming()) && (
+        (
+          request.auth.uid == userId &&
+          incoming().uid == existing().uid &&
+          incoming().role == existing().role &&
+          incoming().accountStatus == existing().accountStatus &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'phoneNumber', 'preferredLanguage', 'updatedAt'])
+        ) || (
+          isSuperAdmin() &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['role', 'accountStatus', 'updatedAt'])
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    match /superAdmins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isSuperAdmin());
+      allow list: if isBootstrappedSuperAdmin();
+      allow create, update: if isSuperAdmin() &&
+                               isValidId(uid) &&
+                               incoming().uid == uid &&
+                               incoming().grantedByUid == request.auth.uid &&
+                               incoming().keys().hasAll(['uid', 'email', 'grantedByUid', 'createdAt']) &&
+                               incoming().keys().hasOnly(['uid', 'email', 'grantedByUid', 'createdAt']) &&
+                               isValidSuperAdmin(incoming());
+      allow delete: if isSuperAdmin() && isValidId(uid) && uid != request.auth.uid;
+    }
+
+    match /mosques/{mosqueId} {
+      allow get: if isValidId(mosqueId) && (
+        existing().verificationStatus in ['VERIFIED', 'PENDING'] ||
+        isSuperAdmin() ||
+        (isSignedIn() && (existing().ownerUid == request.auth.uid || request.auth.uid in existing().adminUids))
+      );
+
+      allow list: if resource.data.verificationStatus in ['VERIFIED', 'PENDING'] ||
+                     (isSignedIn() && resource.data.ownerUid == request.auth.uid) ||
+                     (isSignedIn() && request.auth.uid in resource.data.adminUids) ||
+                     isBootstrappedSuperAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(mosqueId) &&
+                       incoming().ownerUid == request.auth.uid &&
+                       incoming().verificationStatus == 'PENDING' &&
+                       incoming().adminUids.size() == 0 &&
+                       !('verifiedByUid' in incoming()) &&
+                       !('rejectionReason' in incoming()) &&
+                       incoming().keys().hasAll(['name', 'country', 'countryCode', 'province', 'city', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'verificationStatus', 'ownerUid', 'adminUids', 'timezone', 'createdAt', 'updatedAt', 'lastScheduleUpdatedAt']) &&
+                       incoming().keys().hasOnly(['name', 'country', 'countryCode', 'province', 'city', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'publicContactNumber', 'imageUrl', 'additionalInfo', 'verificationStatus', 'rejectionReason', 'verifiedByUid', 'ownerUid', 'adminUids', 'timezone', 'createdAt', 'updatedAt', 'lastScheduleUpdatedAt']) &&
+                       isValidMosque(incoming());
+
+      allow update: if isSignedIn() && isValidId(mosqueId) && isValidMosque(incoming()) && (
+        (
+          isSuperAdmin() &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'country', 'countryCode', 'province', 'city', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'publicContactNumber', 'imageUrl', 'additionalInfo', 'verificationStatus', 'rejectionReason', 'verifiedByUid', 'adminUids', 'timezone', 'updatedAt', 'lastScheduleUpdatedAt'])
+        ) || (
+          (existing().ownerUid == request.auth.uid || request.auth.uid in existing().adminUids) &&
+          existing().verificationStatus in ['PENDING', 'VERIFIED'] &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().verificationStatus == existing().verificationStatus &&
+          incoming().adminUids == existing().adminUids &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'country', 'countryCode', 'province', 'city', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'publicContactNumber', 'imageUrl', 'additionalInfo', 'timezone', 'updatedAt', 'lastScheduleUpdatedAt'])
+        )
+      );
+
+      allow delete: if isSuperAdmin() && isValidId(mosqueId);
+    }
+
+    match /mosqueSuggestions/{suggestionId} {
+      allow get: if isValidId(suggestionId) && isSuperAdmin();
+      allow list: if isBootstrappedSuperAdmin();
+
+      allow create: if isValidId(suggestionId) &&
+                       incoming().status == 'PENDING' &&
+                       !('reviewedByUid' in incoming()) &&
+                       !('reviewNotes' in incoming()) &&
+                       (!('submittedByUid' in incoming()) || (isSignedIn() && incoming().submittedByUid == request.auth.uid)) &&
+                       incoming().keys().hasAll(['name', 'country', 'city', 'address', 'latitude', 'longitude', 'geohash', 'status', 'createdAt']) &&
+                       incoming().keys().hasOnly(['name', 'country', 'countryCode', 'province', 'city', 'locality', 'address', 'latitude', 'longitude', 'geohash', 'imamName', 'publicContactNumber', 'additionalInfo', 'timezone', 'status', 'submittedByUid', 'reviewedByUid', 'reviewNotes', 'createdAt']) &&
+                       isValidMosqueSuggestion(incoming());
+
+      allow update: if isSuperAdmin() &&
+                       isValidId(suggestionId) &&
+                       isValidMosqueSuggestion(incoming()) &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedByUid', 'reviewNotes']);
+
+      allow delete: if isSuperAdmin() && isValidId(suggestionId);
+    }
+
+    match /mosqueAdministrators/{assignmentId} {
+      allow get: if isSignedIn() && isValidId(assignmentId) && (
+        existing().userUid == request.auth.uid ||
+        existing().mosqueOwnerUid == request.auth.uid ||
+        isSuperAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userUid == request.auth.uid ||
+        resource.data.mosqueOwnerUid == request.auth.uid ||
+        isBootstrappedSuperAdmin()
+      );
+      allow create: if isSuperAdmin() &&
+                       isValidId(assignmentId) &&
+                       incoming().assignedByUid == request.auth.uid &&
+                       exists(/databases/$(database)/documents/mosques/$(incoming().mosqueId)) &&
+                       incoming().keys().hasAll(['mosqueId', 'mosqueName', 'mosqueOwnerUid', 'userUid', 'userDisplayName', 'assignedByUid', 'permissions', 'createdAt']) &&
+                       incoming().keys().hasOnly(['mosqueId', 'mosqueName', 'mosqueOwnerUid', 'userUid', 'userDisplayName', 'assignedByUid', 'permissions', 'createdAt']) &&
+                       isValidMosqueAdmin(incoming());
+      allow update: if isSuperAdmin() &&
+                       isValidId(assignmentId) &&
+                       isValidMosqueAdmin(incoming()) &&
+                       incoming().createdAt == existing().createdAt;
+      allow delete: if isSuperAdmin() && isValidId(assignmentId);
+    }
+
+    match /prayerSchedules/{scheduleId} {
+      allow get: if isValidId(scheduleId) && (
+        existing().publicVisible == true ||
+        isSuperAdmin() ||
+        (isSignedIn() && (existing().ownerUid == request.auth.uid || request.auth.uid in existing().adminUids))
+      );
+
+      allow list: if resource.data.publicVisible == true ||
+                     (isSignedIn() && resource.data.ownerUid == request.auth.uid) ||
+                     (isSignedIn() && request.auth.uid in resource.data.adminUids) ||
+                     isBootstrappedSuperAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(scheduleId) &&
+                       incoming().createdByUid == request.auth.uid &&
+                       isValidPrayerSchedule(incoming()) &&
+                       incoming().keys().hasAll(['mosqueId', 'ownerUid', 'adminUids', 'publicVisible', 'scheduleType', 'label', 'effectiveStartDate', 'effectiveEndDate', 'timezone', 'dailyPrayerTimes', 'sunriseTime', 'jummahSessions', 'eidSessions', 'createdByUid', 'version', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['mosqueId', 'ownerUid', 'adminUids', 'publicVisible', 'scheduleType', 'label', 'effectiveStartDate', 'effectiveEndDate', 'timezone', 'dailyPrayerTimes', 'monthlyOverrides', 'sunriseTime', 'jummahSessions', 'eidSessions', 'createdByUid', 'version', 'createdAt', 'updatedAt']) &&
+                       (isMosqueOwnerOrAdmin(incoming().mosqueId) || isSuperAdmin());
+
+      allow update: if isSignedIn() &&
+                       isValidId(scheduleId) &&
+                       isValidPrayerSchedule(incoming()) &&
+                       incoming().mosqueId == existing().mosqueId &&
+                       incoming().ownerUid == existing().ownerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['scheduleType', 'label', 'effectiveStartDate', 'effectiveEndDate', 'timezone', 'dailyPrayerTimes', 'monthlyOverrides', 'sunriseTime', 'jummahSessions', 'eidSessions', 'publicVisible', 'adminUids', 'version', 'updatedAt']) &&
+                       (isMosqueOwnerOrAdmin(existing().mosqueId) || isSuperAdmin());
+
+      allow delete: if isSignedIn() && isValidId(scheduleId) && (
+        isMosqueOwnerOrAdmin(existing().mosqueId) || isSuperAdmin()
+      );
+    }
+
+    match /scheduleHistory/{historyId} {
+      allow get: if isSignedIn() && isValidId(historyId) && (
+        existing().ownerUid == request.auth.uid ||
+        request.auth.uid in existing().adminUids ||
+        isSuperAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        request.auth.uid in resource.data.adminUids ||
+        isBootstrappedSuperAdmin()
+      );
+      allow create: if isSignedIn() &&
+                       isValidId(historyId) &&
+                       incoming().updatedByUid == request.auth.uid &&
+                       isValidScheduleHistory(incoming()) &&
+                       incoming().keys().hasAll(['mosqueId', 'scheduleId', 'ownerUid', 'adminUids', 'previousSummary', 'newSummary', 'updatedByUid', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['mosqueId', 'scheduleId', 'ownerUid', 'adminUids', 'previousSummary', 'newSummary', 'updatedByUid', 'updatedAt']) &&
+                       (isMosqueOwnerOrAdmin(incoming().mosqueId) || isSuperAdmin());
+      allow update, delete: if false;
+    }
+
+    match /mosqueReports/{reportId} {
+      allow get: if isSignedIn() && isValidId(reportId) && (
+        existing().mosqueOwnerUid == request.auth.uid || isSuperAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.mosqueOwnerUid == request.auth.uid || isBootstrappedSuperAdmin()
+      );
+      allow create: if isValidId(reportId) &&
+                       incoming().status == 'OPEN' &&
+                       !('reviewedByUid' in incoming()) &&
+                       !('resolution' in incoming()) &&
+                       (!('reporterUid' in incoming()) || (isSignedIn() && incoming().reporterUid == request.auth.uid)) &&
+                       incoming().keys().hasAll(['mosqueId', 'mosqueName', 'mosqueOwnerUid', 'reportType', 'description', 'status', 'createdAt']) &&
+                       incoming().keys().hasOnly(['mosqueId', 'mosqueName', 'mosqueOwnerUid', 'reportType', 'description', 'reporterUid', 'status', 'reviewedByUid', 'resolution', 'createdAt']) &&
+                       isValidMosqueReport(incoming()) &&
+                       exists(/databases/$(database)/documents/mosques/$(incoming().mosqueId)) &&
+                       incoming().mosqueOwnerUid == get(/databases/$(database)/documents/mosques/$(incoming().mosqueId)).data.ownerUid;
+
+      allow update: if isSignedIn() && isValidId(reportId) && isValidMosqueReport(incoming()) &&
+                       incoming().mosqueId == existing().mosqueId &&
+                       incoming().mosqueOwnerUid == existing().mosqueOwnerUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedByUid', 'resolution']) &&
+                       (isSuperAdmin() || existing().mosqueOwnerUid == request.auth.uid);
+
+      allow delete: if isSuperAdmin() && isValidId(reportId);
+    }
+
+    match /userFavourites/{userId}/mosques/{mosqueId} {
+      allow get, list: if isSignedIn() && request.auth.uid == userId;
+      allow create, update: if isSignedIn() &&
+                               isValidId(mosqueId) &&
+                               request.auth.uid == userId &&
+                               incoming().mosqueId == mosqueId &&
+                               incoming().keys().hasAll(['mosqueId', 'notificationsEnabled', 'createdAt']) &&
+                               incoming().keys().hasOnly(['mosqueId', 'notificationsEnabled', 'createdAt']) &&
+                               isValidFavourite(incoming());
+      allow delete: if isSignedIn() && isValidId(mosqueId) && request.auth.uid == userId;
+    }
+
+    match /notificationTokens/{tokenId} {
+      allow get, delete: if isValidId(tokenId) && (
+        (isSignedIn() && ('userId' in existing()) && existing().userId == request.auth.uid) ||
+        isSuperAdmin()
+      );
+      allow list: if isBootstrappedSuperAdmin();
+      allow create, update: if isValidId(tokenId) &&
+                               isValidNotificationToken(incoming()) &&
+                               (!('userId' in incoming()) || (isSignedIn() && incoming().userId == request.auth.uid)) &&
+                               incoming().keys().hasAll(['fcmToken', 'subscribedMosqueIds', 'nearbyAlertsEnabled', 'scheduleChangeAlerts', 'jummahAlerts', 'geohashPrefix', 'updatedAt']) &&
+                               incoming().keys().hasOnly(['fcmToken', 'userId', 'subscribedMosqueIds', 'nearbyAlertsEnabled', 'scheduleChangeAlerts', 'jummahAlerts', 'geohashPrefix', 'updatedAt']);
+    }
+
+    match /adminAuditLogs/{logId} {
+      allow get: if isSuperAdmin() && isValidId(logId);
+      allow list: if isBootstrappedSuperAdmin();
+      allow create: if isSuperAdmin() &&
+                       isValidId(logId) &&
+                       incoming().actorUid == request.auth.uid &&
+                       incoming().keys().hasAll(['action', 'targetType', 'targetId', 'actorUid', 'actorEmail', 'details', 'createdAt']) &&
+                       incoming().keys().hasOnly(['action', 'targetType', 'targetId', 'actorUid', 'actorEmail', 'details', 'createdAt']) &&
+                       isValidAuditLog(incoming());
+      allow update, delete: if false;
+    }
+  }
+}
