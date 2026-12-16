@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.local.CachedMosqueEntity
 import com.example.data.local.FavouriteMosqueEntity
 import com.example.data.local.MasjidDatabase
+import com.example.data.remote.AuthRepository
 import com.example.i18n.AppLanguage
 import com.example.i18n.EnglishStrings
 import com.example.i18n.UrduStrings
@@ -52,6 +53,18 @@ class ExampleRobolectricTest {
     fun `firestore database id resource is configured`() {
         val dbId = context.getString(R.string.firestore_database_id)
         assertTrue(dbId.isNotBlank())
+    }
+
+    @Test
+    fun `resolveDefaultWebClientId returns client id when google-services resources are generated`() {
+        val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+        val resolved = AuthRepository.resolveDefaultWebClientId(context)
+        if (resId != 0) {
+            assertNotNull(resolved)
+            assertTrue(resolved!!.endsWith(".apps.googleusercontent.com"))
+        } else {
+            assertEquals(null, resolved)
+        }
     }
 
     @Test

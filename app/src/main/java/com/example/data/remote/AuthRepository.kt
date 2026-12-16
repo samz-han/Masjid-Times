@@ -1,5 +1,6 @@
 package com.example.data.remote
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.util.Log
@@ -8,7 +9,6 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
-import com.example.R
 import com.example.domain.model.UserProfile
 import com.example.domain.model.UserRole
 import com.example.util.OperationType
@@ -65,9 +65,8 @@ class AuthRepository(
             onAuthSuccess()
             return
         }
-        val clientId = try {
-            context.getString(R.string.default_web_client_id)
-        } catch (_: Exception) {
+        val clientId = resolveDefaultWebClientId(context)
+        if (clientId == null) {
             onUnauthenticated()
             return
         }
@@ -101,11 +100,8 @@ class AuthRepository(
         credentialManager: CredentialManager,
         preferredLanguage: String
     ): Result<Unit> {
-        val clientId = try {
-            activityContext.getString(R.string.default_web_client_id)
-        } catch (e: Exception) {
-            return Result.failure(IllegalStateException("Google Sign-In configuration missing: default_web_client_id not found"))
-        }
+        val clientId = resolveDefaultWebClientId(activityContext)
+            ?: return Result.failure(IllegalStateException("Google Sign-In configuration missing: default_web_client_id not found"))
         val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
         val request = GetCredentialRequest.Builder()
             .addCredentialOption(signInOption)
@@ -246,5 +242,18 @@ class AuthRepository(
 
     companion object {
         const val BOOTSTRAPPED_ADMIN_EMAIL = "ssmkhan03@gmail.com"
+
+        @SuppressLint("DiscouragedApi")
+        fun resolveDefaultWebClientId(context: Context): String? {
+            val resId = context.resources.getIdentifier(
+                "default_web_client_id",
+                "string",
+                context.packageName
+            )
+            if (resId == 0) return null
+            return runCatching { context.getString(resId).trim() }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+        }
     }
 }
